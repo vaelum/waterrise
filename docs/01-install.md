@@ -36,7 +36,9 @@ stops; `waterrise serve` starts it again.
 
 The install is not editable. After a `git pull` in the checkout, run
 `waterrise install`: it remembers the checkout it was installed from.
-`waterrise --version` says which version is installed.
+`waterrise --version` says which version is installed. The VS Code extension
+does the same from VS Code: *Update waterrise* pulls the checkout, installs it
+and restarts the service ([VS Code](06-vscode.md)).
 
 `install --no-boot` stops the service from starting at login, and
 `install --uninstall` removes the start at login, the launcher and the venv

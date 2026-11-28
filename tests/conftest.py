@@ -35,6 +35,14 @@ def _own_home(tmp_path_factory, fake_home):
     return fake_home(tmp_path_factory.mktemp("home"))
 
 
+@pytest.fixture(autouse=True)
+def _no_vscode(monkeypatch):
+    """No test reaches the real VS Code: `install` would list its extensions and
+    install the extension into it. A test that wants a `code` sets its own."""
+    from waterrise import vsix
+    monkeypatch.setattr(vsix, "code_cli", lambda: None)
+
+
 class FakeMsvcrt:
     """`msvcrt.locking` as Windows behaves, built on flock so that it really
     excludes: LK_NBLCK fails at once with OSError while another open file holds

@@ -15,6 +15,7 @@ git clone https://github.com/vaelum/waterrise.git
 cd waterrise
 python -m waterrise install          # a venv of its own, `waterrise` on PATH
 python -m waterrise install --boot   # and the service starting at login
+python -m waterrise install --vscode # and the VS Code extension (vscode/)
 ```
 
 Python 3.11 or newer and nothing else, on Linux, macOS or Windows.

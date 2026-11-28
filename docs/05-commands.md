@@ -23,7 +23,7 @@
 | `waterrise run ID STEP -- COMMAND ...` | run a command, its output into the step's protocol and the terminal |
 | `waterrise convert FILE` | a typed skeleton from a Markdown plan |
 | `waterrise serve [--open]` | start or join the local service, register this repository, print the address |
-| `waterrise service [status\|stop\|restart\|logs\|run]` | the service itself |
+| `waterrise service [status\|start\|stop\|restart\|logs\|run]` | the service itself; start and restart go through systemd when `install --boot` set it up |
 | `waterrise projects [list\|add\|remove] [PATH] [--home repo\|central]` | the registered projects, and where each plans |
 | `waterrise projects worktrees [SLUG\|PATH] [DIR\|--default]` | the project's worktree folder on this machine |
-| `waterrise install [--boot\|--no-boot] [--no-path] [--uninstall]` | waterrise itself |
+| `waterrise install [--boot\|--no-boot] [--vscode\|--no-vscode] [--no-path] [--uninstall]` | waterrise itself; `--vscode` also its VS Code extension |

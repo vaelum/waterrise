@@ -7,7 +7,7 @@ import pytest
 
 from tests.test_planning_service import put, repo, server, state  # noqa: F401 (fixtures)
 from tests.test_planning import plan_text
-from waterrise import answers, service
+from waterrise import answers, client, service
 
 
 @pytest.fixture(autouse=True)
@@ -101,3 +101,32 @@ def test_a_tick_is_shared_but_a_page_always_sees_its_own_write(server, repo):
     put(repo, "draft/a.toml", plan_text().replace('title = "Monitoring"', 'title = "Renamed"'))
     assert service._signature(e) != first, "a request reads the signature itself"
     assert service.item_view(e, "p-4k7x2m")["data"]["title"] == "Renamed"
+
+
+def test_many_streams_share_one_walk_per_tick(server, repo, monkeypatch):
+    """A VS Code window holds a stream of its own beside the pages' one: five of
+    them walked five times a tick, 60% of a core (2026-11-28). The walking is
+    shared, so its cost does not grow with the streams."""
+    walks = []
+    real = service._Watch.walk
+
+    def walk(self):
+        if self.registry.path.parent == client.state_dir():    # this server's, not an earlier test's
+            walks.append(time.monotonic())
+        return real(self)
+    monkeypatch.setattr(service._Watch, "walk", walk)
+    streams = [stream(server, q) for q in ["scope=all"] * 4 + ["scope=index", "scope=repo&slug=demo"]]
+    walks.clear()
+    time.sleep(1.0)
+    ticks = 1.0 / service.Handler.EVENT_TICK
+    assert len(walks) <= ticks + 2, f"{len(walks)} walks in {ticks:.0f} ticks with {len(streams)} streams"
+    # And each still hears what it watches: the index not a protocol's growth.
+    p = protocol(repo)
+    p.write_text("start\n", encoding="utf-8")
+    first = [next_event() for _, next_event in streams]
+    assert first == ["change"] * 6, first
+    grow(p)
+    heard = [next_event(wait=0.6) for _, next_event in streams]
+    assert heard == ["change"] * 4 + [None, "change"]
+    for conn, _ in streams:
+        conn.close()

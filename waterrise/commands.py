@@ -11,8 +11,10 @@ import datetime as _dt
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from . import ui
@@ -21,7 +23,7 @@ from .context import Project as Ctx
 from .context import locate, prog, short
 from .errors import WaterriseError
 from . import answers as answers_mod
-from . import central, layout
+from . import boot, central, dirs, layout
 from . import check as check_mod
 from . import client
 from . import convert as convert_mod
@@ -803,16 +805,54 @@ def cmd_service(ctx: Ctx, args) -> int:
         client.stop(running)
         ui.ok("stopped", f"port {running.port}")
         return 0
+    if action == "start":
+        if running:
+            ui.ok("planning service", f"runs already: http://127.0.0.1:{running.port}/  {running.version}")
+            return 0
+        if ctx.would("start the planning service"):
+            return 0
+        if _by_systemd():
+            boot.systemctl("start", boot.UNIT)
+            running = _answering(args.port)
+        else:
+            running, _ = client.ensure(args.port)
+        ui.ok("started", f"http://127.0.0.1:{running.port}/  {running.version}")
+        return 0
     if action == "restart":
         if ctx.would("restart the planning service"):
             return 0
-        port = running.port if running else args.port
-        if running:
-            client.stop(running)
-        running, _ = client.ensure(port)
+        if _by_systemd() and (running is None or boot.active()):
+            # The unit's service is restarted by the unit: stopped and started
+            # here, it came back detached and systemd took it for stopped
+            # (2026-11-18).
+            before = running.health.get("instance") if running else None
+            boot.systemctl("restart", boot.UNIT)
+            running = _answering(args.port, other_than=before)
+        else:
+            port = running.port if running else args.port
+            if running:
+                client.stop(running)
+            running, _ = client.ensure(port)
         ui.ok("restarted", f"http://127.0.0.1:{running.port}/  {running.version}")
         return 0
     raise WaterriseError(f"unknown action {action}")
+
+
+def _by_systemd() -> bool:
+    """Whether the service is systemd's to start and stop: `install --boot` wrote its unit."""
+    return not dirs.WINDOWS and boot.installed() and shutil.which("systemctl") is not None
+
+
+def _answering(port: int | None, other_than: str | None = None, wait: float = 20.0) -> client.Running:
+    """The service, once it answers (and is not the instance it was before)."""
+    end = time.monotonic() + wait
+    while time.monotonic() < end:
+        running = client.find(port)
+        if running and running.health.get("instance") != other_than:
+            return running
+        time.sleep(0.2)
+    raise WaterriseError(f"{boot.UNIT} did not answer within {wait:.0f} s",
+                         hint=f"{prog()} service logs, or journalctl --user -u {boot.UNIT}")
 
 
 def _project_path(path: Path) -> Path:
@@ -1103,8 +1143,8 @@ def nodes() -> list[Node]:
                                                  f"or ${client.PORT_ENV})"),
                    arg("--open", action="store_true", help="open the page in a browser")],
              func=cmd_serve),
-        Node("service", "the service itself: status, stop, restart, logs, run (in the foreground)",
-             args=[arg("action", nargs="?", choices=("status", "stop", "restart", "logs", "run")),
+        Node("service", "the service itself: status, start, stop, restart, logs, run (in the foreground)",
+             args=[arg("action", nargs="?", choices=("status", "start", "stop", "restart", "logs", "run")),
                    arg("--port", type=int, help="where to look, or start"),
                    arg("--lines", type=int, default=40, help="log lines to show")],
              func=cmd_service),
@@ -1152,6 +1192,10 @@ def nodes() -> list[Node]:
                        help="also start the service at login: a systemd user unit, or on Windows a Run value"),
                    arg("--no-boot", action="store_true", help="only remove that"),
                    arg("--no-path", action="store_true",
-                       help="Windows: write the launcher, but leave the user's PATH alone")],
+                       help="Windows: write the launcher, but leave the user's PATH alone"),
+                   arg("--vscode", action="store_true", default=None,
+                       help="also install the VS Code extension (it is refreshed anyway once VS Code has it)"),
+                   arg("--no-vscode", dest="vscode", action="store_false",
+                       help="leave VS Code alone, even when it has the extension")],
              func=install_mod.cmd_install),
     ]

@@ -23,6 +23,8 @@
     for (const [k, v] of Object.entries(attrs || {})) {
       if (v === null || v === undefined || v === false) continue;
       if (k === 'class') el.className = v;
+      // Through the CSSOM: the CSP (style-src 'self') blocks a style attribute.
+      else if (k === 'style') el.style.cssText = String(v);
       else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
       else if (v === true) el.setAttribute(k, '');
       else el.setAttribute(k, String(v));
@@ -365,7 +367,10 @@
     bar.hidden = true;
     let byId = new Map();
     let drag = null;  // a drag in progress: no redraw under it
-    let onlyWorktree = '';  // the lanes' filter
+    // The lanes' filter, remembered per project: back on the page, the same worktree.
+    const WT_KEY = 'planning-worktree:' + slug;
+    let onlyWorktree = '';
+    try { onlyWorktree = localStorage.getItem(WT_KEY) || ''; } catch (e) { /* private window */ }
     async function load() {
       let r;
       try { r = await api('GET', `/api/r/${slug}`); say(''); } catch (e) { say(e.message, true); return; }
@@ -395,7 +400,11 @@
           out.push(h('div', { class: 'lane-filter' }, picker('Show the plans of one worktree',
             [{ value: '', text: 'Every worktree', n: all.filter(i => LANES.includes(i.folder)).length }]
               .concat(names.map(name => ({ value: name, text: gone.includes(name) ? `${name} (gone)` : name, n: all.filter(i => belongsTo(i, name)).length }))),
-            onlyWorktree, value => { onlyWorktree = value; filterLanes(); })));
+            onlyWorktree, value => {
+              onlyWorktree = value;
+              try { if (value) localStorage.setItem(WT_KEY, value); else localStorage.removeItem(WT_KEY); } catch (e) { /* private window */ }
+              filterLanes();
+            })));
         }
         const lanes = h('div', { class: 'lanes' });
         for (const folder of LANES) {

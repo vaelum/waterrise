@@ -195,7 +195,10 @@ def restart_if_older(ctx: Project, version: str) -> None:
     """After an install: restart the unit's service when it runs an older version."""
     from . import client
     from .install import parse
+    from .selfupdate import NO_RESTART
 
+    if os.environ.get(NO_RESTART):
+        return                          # an update from the service: it restarts itself after
     if not active():
         return
     running = client.find()

@@ -7,6 +7,48 @@ accepts an installed waterrise that is at least the pin, as long as the pin is
 not older than `OLDEST_PIN` (the oldest one it still serves; a release that
 breaks its callers raises it). Keep these sections accurate before tagging.
 
+## [2026.11.4]
+
+### Added
+
+- **A VS Code extension** (`vscode/`, `waterrise install --vscode`). What waits
+  on you across projects, with a count on the view and in the status bar, and
+  each project's plans with their decisions, phases and steps. Decisions,
+  approvals, your own steps, comments, pause and continue are answered from VS
+  Code; a plan's page opens in an editor tab. It talks to the local service
+  through the pages' API and follows its change stream. Once VS Code has it,
+  every `install` refreshes it. Drafts wait on no one there until they are in
+  todo; a filter narrows *Waiting on you* to the
+  projects open in the window, worktrees of them included.
+- **Update and restart through the service.** `GET /api/update` says how far
+  the checkout waterrise was installed from is behind its upstream;
+  `POST /api/update` pulls it, installs it with its own code and restarts the
+  service; `POST /api/restart` restarts it in place (the same pid, so systemd
+  keeps it). Both need the token. The extension's *Update waterrise* and
+  *Restart the service* use them.
+- **`waterrise service start`**, through systemd when `install --boot` set it up.
+- **A project's page remembers the worktree it showed.** Back on the page, by
+  the back button or a link, the lanes show the same worktree's plans instead
+  of every worktree's.
+
+### Fixed
+
+- **Many open event streams no longer slow the service down.** Every stream
+  walked all planning folders itself, twice a second; with a few VS Code
+  windows and pages open that kept the service busy and every page slow. One
+  walk a tick is now shared by them all.
+- **The progress bars in a plan's side panel show the progress.** Their width
+  was set as a style attribute, which the pages' CSP blocks: they stayed empty.
+- **`waterrise service restart` keeps a systemd service under systemd.** It
+  stopped the unit's service and started a detached one, which systemd then
+  took for stopped. Under the unit it now asks systemd to restart it.
+
+### Changed
+
+- **Pages may be framed by VS Code's webviews**, for the extension's page tab:
+  `frame-ancestors vscode-webview: vscode-file:` instead of `'none'`. No web page
+  may frame them still.
+
 ## [2026.11.3]
 
 ### Added

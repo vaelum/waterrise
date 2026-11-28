@@ -29,6 +29,11 @@ API (JSON):
                                           a browser opens six connections per host
                                           and a stream per tab would use them up
     POST   /api/shutdown                          token
+    POST   /api/restart                           token: the same process starts again,
+                                                  reading its code anew (after an install)
+    GET    /api/update[?fetch=1]                  where waterrise was installed from, and
+                                                  whether that checkout is behind (selfupdate.py)
+    POST   /api/update                            token: pull that checkout, install it, restart
     GET    /api/repos
     POST   /api/repos                             token: register {path, planning, name, home?};
                                                   a central project's planning is placed
@@ -94,6 +99,7 @@ from . import folder as folder_mod
 from .client import API, HEADER, SERVICE
 from .state import compare_plans, compare_steps, decision_local, plan_approval, satisfied, step_approval, summarize
 from . import protocol as protocol_mod
+from . import selfupdate
 from . import worktrees as worktrees_mod
 from .errors import WaterriseError
 from .types import (ID_RE, LOCAL_RE, PROTOCOLS_FOLDER, REPORTS_FOLDER, STATE_FOLDERS, jsonable, plan_hash,
@@ -104,8 +110,11 @@ STATIC = Path(__file__).resolve().parent / "static"
 ASSETS = ("app.css", "app.js", "events.js", "marked.min.js", "marked.LICENSE.md",
           "geist.woff2", "geist-mono.woff2", "geist.LICENSE.txt")
 MAX_BODY = 256 * 1024
+# frame-ancestors: no web page may frame a page (a click it hides would be the
+# page's own write); VS Code's webviews may, for the extension's page tab
+# (vscode/lib/panel.js). Those schemes are VS Code's own: no site has them.
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
-       "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+       "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors vscode-webview: vscode-file:")
 # A report's document (report-scripts, amos, 2026-10-18: scripts allowed,
 # sandboxed). `sandbox allow-scripts` without allow-same-origin gives it an
 # opaque origin wherever it is opened, framed by the page or on its own;
@@ -393,6 +402,79 @@ def _tick_signatures(entry: dict, *, protocols: bool = True) -> tuple[str, str]:
 
 def _tick_signature(entry: dict, *, protocols: bool = True) -> str:
     return _tick_signatures(entry, protocols=protocols)[1]
+
+
+class _Watch:
+    """One walk of every planning folder per tick, for all of a server's open
+    change streams. Each stream used to walk for itself, sharing a walk only
+    with one that asked in the same quarter second; with a stream per VS Code
+    window beside the pages' one, five streams kept the service at 60% of a core
+    (2026-11-28). Now a thread walks while any stream is open and each stream
+    reads the latest walk, so the cost does not grow with the streams.
+
+    A walk that takes long waits as long again before the next: on a slow disk
+    the walking stays at most half the service's time."""
+
+    def __init__(self, registry: "Registry"):
+        self.registry = registry
+        self.cond = threading.Condition()
+        self.gen = 0
+        self.sigs: dict[str, tuple[str, str]] = {}
+        self.users = 0
+        self.thread: threading.Thread | None = None
+
+    def join(self, server) -> None:
+        with self.cond:
+            self.users += 1
+            if self.thread is None:
+                self.thread = threading.Thread(target=self._run, args=(server,), daemon=True)
+                self.thread.start()
+
+    def leave(self) -> None:
+        with self.cond:
+            self.users -= 1
+
+    def walk(self) -> dict[str, tuple[str, str]]:
+        sigs = {r["slug"]: _signatures(r) for r in self.registry.repos}
+        reg = _etag(self.registry.path)
+        sigs[""] = (reg, reg)
+        return sigs
+
+    def _run(self, server) -> None:
+        while True:
+            with self.cond:
+                if self.users <= 0 or getattr(server, "stopping", False):
+                    self.thread = None
+                    self.cond.notify_all()
+                    return
+            began = time.monotonic()
+            try:
+                sigs = self.walk()
+            except Exception as e:  # noqa: BLE001 - a registry being rewritten: the next tick reads it
+                sys.stderr.write(f"{answers_mod.now()} change walk failed: {type(e).__name__}: {e}\n")
+                sigs = self.sigs
+            took = time.monotonic() - began
+            with self.cond:
+                self.sigs, self.gen = sigs, self.gen + 1
+                self.cond.notify_all()
+            time.sleep(max(server.RequestHandlerClass.EVENT_TICK, took))
+
+    def after(self, gen: int, timeout: float) -> tuple[int, dict[str, tuple[str, str]]]:
+        """The first walk after `gen`, or the latest one when `timeout` passes."""
+        with self.cond:
+            self.cond.wait_for(lambda: self.gen > gen or self.thread is None, timeout)
+            return self.gen, self.sigs
+
+
+_watches_lock = threading.Lock()
+
+
+def _watch(server) -> _Watch:
+    with _watches_lock:
+        w = getattr(server, "watch", None)
+        if w is None:
+            w = server.watch = _Watch(server.RequestHandlerClass.registry)
+        return w
 
 
 def _home_view(home: folder_mod.Home | None, known: list) -> dict | None:
@@ -805,6 +887,9 @@ class Handler(BaseHTTPRequestHandler):
         if parts[0] != "api":
             return self._error(404, "not found")
         api = parts[1:]
+        if api == ["update"]:
+            fetch = "fetch=1" in (urlsplit(self.path).query or "").split("&")
+            return self._json(200, selfupdate.status(fetch=fetch), {"Cache-Control": "no-store"})
         if api == ["health"]:
             return self._json(200, {"service": SERVICE, "api": API, "version": self.version,
                                     "instance": self.instance, "pid": os.getpid(), "port": self.port})
@@ -869,18 +954,18 @@ class Handler(BaseHTTPRequestHandler):
         q = parse_qs(urlsplit(self.path).query)
         scope, slug = (q.get("scope") or ["index"])[0], (q.get("slug") or [""])[0]
 
-        def signatures() -> dict[str, tuple[str, str]]:
-            """(plan, with protocols) per repository behind the stream, and "" for the registry."""
+        def signatures(walk: dict[str, tuple[str, str]]) -> dict[str, tuple[str, str]]:
+            """What this stream watches, out of the shared walk (_Watch):
+            (plan, with protocols) per repository, and "" for the registry."""
             if scope == "repo":
-                entry = self.registry.by_slug(slug)
-                return {slug: _tick_signatures(entry)} if entry else {}
-            # scope=all is what the shared worker holds for every tab, plan pages
-            # with their live protocols included; only an index page's own
-            # stream may skip what protocols say.
-            sigs = {r["slug"]: _tick_signatures(r, protocols=scope != "index") for r in self.registry.repos}
-            reg = _etag(self.registry.path)
-            sigs[""] = (reg, reg)
-            return sigs
+                return {slug: walk[slug]} if slug in walk else {}
+            # scope=all is what the shared worker and the VS Code extension hold,
+            # plan pages with their live protocols included; an index page's own
+            # stream heeds only what its page shows, a protocol added and not one
+            # that grows.
+            if scope == "index":
+                return {k: (v[0], v[0]) for k, v in walk.items()}
+            return dict(walk)
 
         def change(last: dict, now: dict) -> bytes:
             """`slugs`: the projects whose plans changed. `grew`: those where only
@@ -904,21 +989,30 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.wfile.write(f"event: hello\ndata: {json.dumps({'version': self.version})}\n\n".encode())
             self.wfile.flush()
-            last, quiet = signatures(), 0.0
-            while not getattr(self.server, "stopping", False):
-                time.sleep(self.EVENT_TICK)
-                now = signatures()
-                if now != last:
-                    data = change(last, now)
-                    last, quiet = now, 0.0
-                    self.wfile.write(b"event: change\ndata: " + data + b"\n\n")
-                    self.wfile.flush()
-                else:
-                    quiet += self.EVENT_TICK
-                    if quiet >= self.EVENT_PING:
-                        quiet = 0.0
-                        self.wfile.write(b": still here\n\n")
+            watch = _watch(self.server)
+            watch.join(self.server)
+            try:
+                # The latest walk, or the first one when this is the first stream.
+                gen, walk = watch.after(0, 30.0)
+                last, quiet = signatures(walk), 0.0
+                while not getattr(self.server, "stopping", False):
+                    began = time.monotonic()
+                    gen, walk = watch.after(gen, self.EVENT_PING)
+                    now = signatures(walk)
+                    waited = time.monotonic() - began
+                    if now != last:
+                        data = change(last, now)
+                        last, quiet = now, 0.0
+                        self.wfile.write(b"event: change\ndata: " + data + b"\n\n")
                         self.wfile.flush()
+                    else:
+                        quiet += waited
+                        if quiet >= self.EVENT_PING:
+                            quiet = 0.0
+                            self.wfile.write(b": still here\n\n")
+                            self.wfile.flush()
+            finally:
+                watch.leave()
         except (BrokenPipeError, ConnectionResetError, OSError):
             return
 
@@ -984,6 +1078,23 @@ class Handler(BaseHTTPRequestHandler):
             self.server.stopping = True
             threading.Thread(target=self.server.shutdown, daemon=True).start()
             return None
+        if api == ["restart"] and method == "POST":
+            if not self._authorized():
+                return self._error(403, "the control API needs the token")
+            self._json(202, {"restarting": True, "instance": self.instance})
+            restart_soon(self.server)
+            return None
+        if api == ["update"] and method == "POST":
+            if not self._authorized():
+                return self._error(403, "the control API needs the token")
+            server = self.server
+            try:
+                record = selfupdate.start(lambda: restart_soon(server))
+            except selfupdate.NoSource as e:
+                return self._error(409, f"waterrise was not installed from a checkout it remembers: {e}")
+            except selfupdate.Busy:
+                return self._error(409, "an update is running already")
+            return self._json(202, record)
         if api == ["repos"] and method == "POST":
             if not self._authorized():
                 return self._error(403, "the control API needs the token")
@@ -1301,6 +1412,30 @@ def make_server(port: int, state: Path) -> ThreadingHTTPServer:
     return server
 
 
+def restart_soon(server: ThreadingHTTPServer) -> None:
+    """End the server; `main` then starts this process again (`_reexec`). For
+    POST /api/restart and after an update: the code is read anew from what is
+    installed now."""
+    server.restart = True
+    server.stopping = True
+    threading.Thread(target=server.shutdown, daemon=True).start()
+
+
+def _reexec() -> None:
+    """This process again, with the arguments it was started with. On POSIX in
+    place: the pid stays, so systemd's unit and service.json still name it and
+    no supervisor takes the exit for a stop. Windows has no such exec: a new
+    detached process, the way `serve` starts one, and this one ends."""
+    argv = [sys.executable, *(getattr(sys, "orig_argv", None) or [sys.executable, *sys.argv])[1:]]
+    sys.stderr.write(f"{answers_mod.now()} restarting: {' '.join(argv)}\n")
+    sys.stderr.flush()
+    if os.name == "nt":
+        from . import client as client_mod
+        subprocess.Popen(argv, stdin=subprocess.DEVNULL, close_fds=True, **client_mod._detached())
+        os._exit(0)
+    os.execv(sys.executable, argv)
+
+
 def main(argv: list[str]) -> None:
     port, state = int(argv[0]), Path(argv[1])
     server = make_server(port, state)
@@ -1331,4 +1466,6 @@ def main(argv: list[str]) -> None:
                 lock.remove(state / "service.json")
         except (OSError, ValueError):
             pass
+        if getattr(server, "restart", False):
+            _reexec()
         sys.stderr.write(f"{answers_mod.now()} stopped\n")

@@ -18,6 +18,9 @@ which then needs no argument, because the checkout is remembered.
 `--boot` starts the service at login, with a systemd user unit or on Windows a
 value in the user's Run key (boot.py); `--no-boot` removes it.
 
+`--vscode` also installs the VS Code extension from the checkout's vscode/
+folder; once VS Code has it, every install refreshes it (vsix.py).
+
 `--check <version>` is what butler and description ask before they run
 waterrise: exit 0 when this waterrise is at least the pin and the pin is at
 least OLDEST_PIN, the oldest one it still serves; else one message naming both
@@ -319,6 +322,8 @@ def cmd_install(ctx: Project, args) -> int:
             ui.plain(ui.dim(f"this terminal still has the old PATH: open a new one, or run {launcher()}"))
     elif not _on_path(launcher().parent):
         ui.warn("note:", f"{launcher().parent} is not on PATH; add it, or run {launcher()}")
+    from . import vsix
+    vsix.refresh(ctx, checkout, version, wanted=getattr(args, "vscode", None))
     if args.boot:
         boot.enable(ctx, venv_script())
     # Whether or not --boot wrote the unit just now: an unchanged unit is not
