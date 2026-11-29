@@ -445,7 +445,8 @@ def test_status_list_and_resolve(proj, capsys):
     rows = json.loads(capsys.readouterr().out)
     assert rows[0]["state"] == "answered" and rows[0]["recommend"] == ["ntfy"]
     assert run(proj, "resolve", "p-4k7x2m", "c1", "--note", "added s1-0") == 0
-    assert answers.read(path)["comments"][0]["resolved"]["note"] == "added s1-0"
+    c = answers.read(path)["comments"][0]
+    assert c["replies"][-1]["text"] == "added s1-0" and c["replies"][-1]["done"] and not c.get("resolved")
 
 
 def test_move_checks_the_target_folder(proj):

@@ -5,6 +5,7 @@
 
 const Module = require('module');
 
+const externalCommands = new Set();   // other extensions' commands that exist
 const answers = [];      // what the next dialog returns, in order: { kind, value }
 const shown = [];        // { kind, ...what was shown }
 const commands = new Map();
@@ -27,7 +28,7 @@ class EventEmitter {
 class TreeItem { constructor(label, state) { this.label = label; this.collapsibleState = state; } }
 class ThemeIcon { constructor(id, color) { this.id = id; this.color = color; } }
 class ThemeColor { constructor(id) { this.id = id; } }
-class MarkdownString { constructor(v) { this.value = v; } }
+class MarkdownString { constructor(v) { this.value = v || ''; } appendMarkdown(v) { this.value += v; return this; } }
 class Uri {
   constructor(s) { this.s = s; const u = new URL(s); this.scheme = u.protocol.replace(':', ''); this.authority = u.host; }
   static parse(s) { return new Uri(s); }
@@ -66,26 +67,32 @@ const vscode = {
     showInputBox: async (opts) => next('inputBox', { title: opts && opts.title }),
     showInformationMessage: async (msg, ...rest) => next('info', { msg, buttons: rest.filter(x => typeof x === 'string') }),
     showErrorMessage: async (msg, ...rest) => next('error', { msg, buttons: rest }),
+    showWarningMessage: async (msg, ...rest) => { shown.push({ kind: 'warning', msg }); },
     setStatusBarMessage: (msg) => { shown.push({ kind: 'status', msg }); },
+    showTextDocument: async (doc) => { shown.push({ kind: 'document', file: doc.file }); return {}; },
     withProgress: async (opts, fn) => fn({ report() {} }),
     createWebviewPanel(type, title, column, options) {
-      const p = { title, options, webview: { html: '' }, reveal() {}, onDidDispose() {} };
+      const p = { title, options, webview: { html: '', onDidReceiveMessage(fn) { p.receive = fn; } }, onDidDispose() {} };
+      p.reveal = () => shown.push({ kind: 'panel', title: p.title, panel: p });   // an open tab, shown again
       shown.push({ kind: 'panel', title, panel: p });
       return p;
     },
   },
   commands: {
     registerCommand(id, fn) { commands.set(id, fn); return { dispose() {} }; },
+    getCommands: async () => [...commands.keys(), ...externalCommands],
     executeCommand: async (id, ...args) => (commands.has(id) ? commands.get(id)(...args) : shown.push({ kind: 'command', id, args })),
   },
   workspace: {
     workspaceFolders: [],
+    openTextDocument: async (file) => ({ file }),
     getConfiguration: () => ({ get: (k, d) => (k in settings ? settings[k] : d) }),
     onDidChangeConfiguration: () => ({ dispose() {} }),
     onDidChangeWorkspaceFolders: () => ({ dispose() {} }),
   },
   env: {
     asExternalUri: async u => u,
+    clipboard: { writeText: async t => { shown.push({ kind: 'clipboard', text: t }); } },
     openExternal: async u => { shown.push({ kind: 'external', url: u.toString() }); return true; },
   },
 };
@@ -97,4 +104,4 @@ Module._resolveFilename = function (request, ...rest) {
   return resolve.call(this, request, ...rest);
 };
 
-module.exports = Object.assign(vscode, { answers, shown, registered: commands, settings, views });
+module.exports = Object.assign(vscode, { answers, shown, registered: commands, settings, views, externalCommands });

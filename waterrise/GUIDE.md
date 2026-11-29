@@ -76,7 +76,9 @@ a web font or a remote image would not load, and `check` refuses them; a
 plain link is fine. Keep to the light and dark tokens of the starter, label
 every axis, and put the answer before the numbers. Never a credential in a
 report: `check` looks for them. A report is read-only in the page; the user
-comments on it through its sidecar like on any item.
+comments on it through its sidecar like on any item, on the whole report or on
+an element they clicked in it. `status` and `list comments` name that element
+as `<tag> "its text" (css selector)`: change the report there.
 
 ## 3. Writing TOML that stays valid
 
@@ -160,10 +162,16 @@ MCP tools say PAUSED: finish the step you are on (commit it and record it done),
 start nothing new, and wait until the plan is continued. Answers, approvals and
 comments still arrive while it is paused.
 
-**The chat.** A plan's page has a chat beside it: each message is a comment on the
-whole plan. Answer every one with `waterrise reply` (what you will do, or a question
-back), make the change, and `waterrise resolve` it with what changed. A comment you
-replied to waits on the user, who writes again to go on.
+**Comments are threads.** Each comment is a thread: the user's message, then
+replies from both of you. It is yours while the last word in it is the user's
+(`status` lists it, with the newest message as "now: …"). Answer in it with
+`waterrise reply` (what you will do, or a question back), make the change, and
+`waterrise resolve` it with what changed: that is a reply marked done, and the
+thread then waits on the user. Only the user resolves a thread, in the page; if
+they answer instead, it is yours again.
+
+**The chat.** A plan's page has a chat beside it: each message there starts a
+thread on the whole plan. Answer every one as above.
 
 **The order is the user's.** The repository's page shows each folder as a
 lane, and the user drags the items into the order they want them done. The
@@ -336,8 +344,8 @@ and all its worktrees read them there.
 | `waterrise show ID` | an item as text |
 | `waterrise move ID FOLDER` | move it, after checking the folder's rules |
 | `waterrise gate ID [STEP]` | exit 0 only if approved and unchanged |
-| `waterrise resolve ID COMMENT --note TEXT` | mark a comment handled |
-| `waterrise reply ID COMMENT TEXT` | answer a comment or a chat message, without marking it handled |
+| `waterrise resolve ID COMMENT --note TEXT` | say a comment is handled, with what changed; the user resolves the thread |
+| `waterrise reply ID COMMENT TEXT` | answer in a comment's thread or the chat |
 | `waterrise assign ID NAME\|--none` | assign a plan to a worktree, or to none |
 | `waterrise worktree add NAME [--branch B] [--from REF] [--plan ID]` | a worktree in `worktrees/` |
 | `waterrise worktree list [--all] [--json]` | name, branch, clean or not, ahead/behind, path and plans |

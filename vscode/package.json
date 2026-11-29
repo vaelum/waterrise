@@ -1,7 +1,7 @@
 {
   "name": "waterrise",
   "displayName": "waterrise",
-  "description": "Typed plans in VS Code: what waits on you, decisions, approvals and steps, answered through the local waterrise service.",
+  "description": "Quick ways into waterrise's pages from VS Code, this folder's project in one click, your comment threads with the agent's answers, and the service: update, restart, its log.",
   "publisher": "vaelum",
   "version": "0.0.0",
   "license": "SEE LICENSE IN LICENSE.txt",
@@ -35,33 +35,85 @@
     "views": {
       "waterrise": [
         {
-          "id": "waterrise.waiting",
-          "name": "Waiting on you"
-        },
-        {
           "id": "waterrise.projects",
           "name": "Projects"
+        },
+        {
+          "id": "waterrise.comments",
+          "name": "Comments"
+        },
+        {
+          "id": "waterrise.service",
+          "name": "Service"
         }
       ]
     },
     "viewsWelcome": [
       {
-        "view": "waterrise.waiting",
-        "contents": "The waterrise service does not answer.\n[Start waterrise](command:waterrise.start)\nIt is the local service `waterrise serve` starts; this extension reads and answers plans through it.",
+        "view": "waterrise.projects",
+        "contents": "The waterrise service does not answer.\n[Start waterrise](command:waterrise.start)\nIt is the local service `waterrise serve` starts; this extension opens its pages.",
         "when": "waterrise.state == down"
-      },
-      {
-        "view": "waterrise.waiting",
-        "contents": "Nothing waits on you.",
-        "when": "waterrise.state == up"
       },
       {
         "view": "waterrise.projects",
         "contents": "No project plans with waterrise yet.\n[Add this workspace](command:waterrise.addWorkspace)",
         "when": "waterrise.state == up"
+      },
+      {
+        "view": "waterrise.comments",
+        "contents": "No comments of yours are open. Comment in a plan's or report's page; the threads show here, with the agent's answers.",
+        "when": "waterrise.state == up"
       }
     ],
     "commands": [
+      {
+        "command": "waterrise.openHere",
+        "title": "Open This Folder's Project",
+        "category": "waterrise",
+        "icon": "$(repo)"
+      },
+      {
+        "command": "waterrise.openPlan",
+        "title": "Open a Plan…",
+        "category": "waterrise",
+        "icon": "$(search)"
+      },
+      {
+        "command": "waterrise.openIndex",
+        "title": "Open the Overview",
+        "category": "waterrise",
+        "icon": "$(home)"
+      },
+      {
+        "command": "waterrise.open",
+        "title": "Open",
+        "category": "waterrise",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "waterrise.openInBrowser",
+        "title": "Open in the Browser",
+        "category": "waterrise",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "waterrise.openFile",
+        "title": "Open the Plan's File",
+        "category": "waterrise",
+        "icon": "$(file-code)"
+      },
+      {
+        "command": "waterrise.onlyHere",
+        "title": "Only This Folder's Projects",
+        "category": "waterrise",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "waterrise.showAll",
+        "title": "All Projects",
+        "category": "waterrise",
+        "icon": "$(filter-filled)"
+      },
       {
         "command": "waterrise.refresh",
         "title": "Refresh",
@@ -82,104 +134,70 @@
       },
       {
         "command": "waterrise.restart",
-        "title": "Restart the service",
+        "title": "Restart the Service",
         "category": "waterrise",
         "icon": "$(debug-restart)"
       },
       {
         "command": "waterrise.start",
-        "title": "Start the service",
+        "title": "Start the Service",
         "category": "waterrise"
       },
       {
         "command": "waterrise.showLog",
-        "title": "Show the service's log",
+        "title": "Show the Service's Log",
         "category": "waterrise"
-      },
-      {
-        "command": "waterrise.openIndex",
-        "title": "Open the overview",
-        "category": "waterrise",
-        "icon": "$(home)"
       },
       {
         "command": "waterrise.addWorkspace",
-        "title": "Add this workspace's plans",
+        "title": "Add This Workspace's Plans",
         "category": "waterrise"
       },
       {
-        "command": "waterrise.act",
-        "title": "Answer",
-        "category": "waterrise"
-      },
-      {
-        "command": "waterrise.open",
-        "title": "Open",
+        "command": "waterrise.replyComment",
+        "title": "Reply",
         "category": "waterrise",
-        "icon": "$(go-to-file)"
+        "icon": "$(reply)"
       },
       {
-        "command": "waterrise.openInBrowser",
-        "title": "Open in the browser",
-        "category": "waterrise",
-        "icon": "$(link-external)"
-      },
-      {
-        "command": "waterrise.openFile",
-        "title": "Open the plan's file",
-        "category": "waterrise",
-        "icon": "$(file-code)"
-      },
-      {
-        "command": "waterrise.approve",
-        "title": "Approve",
+        "command": "waterrise.resolveComment",
+        "title": "Resolve",
         "category": "waterrise",
         "icon": "$(check)"
       },
       {
-        "command": "waterrise.disapprove",
-        "title": "Disapprove…",
+        "command": "waterrise.reopenComment",
+        "title": "Reopen",
         "category": "waterrise",
-        "icon": "$(close)"
+        "icon": "$(issue-reopened)"
       },
       {
-        "command": "waterrise.tick",
-        "title": "Mark done",
+        "command": "waterrise.openComment",
+        "title": "Open in Its Page",
         "category": "waterrise",
-        "icon": "$(pass)"
+        "icon": "$(go-to-file)"
       },
       {
-        "command": "waterrise.untick",
-        "title": "Mark not done",
-        "category": "waterrise"
-      },
-      {
-        "command": "waterrise.comment",
-        "title": "Comment…",
+        "command": "waterrise.showResolved",
+        "title": "Show Resolved Comments",
         "category": "waterrise",
-        "icon": "$(comment)"
+        "icon": "$(eye)"
       },
       {
-        "command": "waterrise.pause",
-        "title": "Pause the plan",
+        "command": "waterrise.hideResolved",
+        "title": "Hide Resolved Comments",
         "category": "waterrise",
-        "icon": "$(debug-pause)"
+        "icon": "$(eye-closed)"
       },
       {
-        "command": "waterrise.resume",
-        "title": "Continue the plan",
-        "category": "waterrise",
-        "icon": "$(debug-continue)"
-      },
-      {
-        "command": "waterrise.waitingHere",
-        "title": "Waiting: Only This Folder's Projects",
+        "command": "waterrise.commentsOnlyHere",
+        "title": "Only This Folder's Comments",
         "category": "waterrise",
         "icon": "$(filter)"
       },
       {
-        "command": "waterrise.waitingAll",
-        "title": "Waiting: All Projects",
+        "command": "waterrise.commentsShowAll",
+        "title": "Comments of All Projects",
         "category": "waterrise",
         "icon": "$(filter-filled)"
       }
@@ -187,134 +205,115 @@
     "menus": {
       "view/title": [
         {
-          "command": "waterrise.waitingHere",
-          "when": "view == waterrise.waiting && !waterrise.onlyHere",
+          "command": "waterrise.onlyHere",
+          "when": "view == waterrise.projects && !waterrise.onlyHere",
           "group": "navigation@0"
         },
         {
-          "command": "waterrise.waitingAll",
-          "when": "view == waterrise.waiting && waterrise.onlyHere",
+          "command": "waterrise.showAll",
+          "when": "view == waterrise.projects && waterrise.onlyHere",
           "group": "navigation@0"
         },
         {
-          "command": "waterrise.refresh",
-          "when": "view == waterrise.waiting || view == waterrise.projects",
-          "group": "navigation@2"
-        },
-        {
-          "command": "waterrise.openIndex",
-          "when": "view == waterrise.waiting",
+          "command": "waterrise.openPlan",
+          "when": "view == waterrise.projects",
           "group": "navigation@1"
         },
         {
-          "command": "waterrise.menu",
-          "when": "view == waterrise.waiting",
-          "group": "navigation@3"
-        },
-        {
-          "command": "waterrise.update",
-          "when": "view == waterrise.waiting || view == waterrise.projects",
-          "group": "service@1"
-        },
-        {
-          "command": "waterrise.restart",
-          "when": "view == waterrise.waiting || view == waterrise.projects",
-          "group": "service@2"
-        },
-        {
-          "command": "waterrise.showLog",
-          "when": "view == waterrise.waiting || view == waterrise.projects",
-          "group": "service@3"
-        },
-        {
-          "command": "waterrise.addWorkspace",
+          "command": "waterrise.openIndex",
           "when": "view == waterrise.projects",
-          "group": "service@4"
+          "group": "navigation@2"
+        },
+        {
+          "command": "waterrise.refresh",
+          "when": "view == waterrise.service",
+          "group": "navigation@1"
+        },
+        {
+          "command": "waterrise.showResolved",
+          "when": "view == waterrise.comments && !waterrise.withResolved",
+          "group": "navigation@0"
+        },
+        {
+          "command": "waterrise.hideResolved",
+          "when": "view == waterrise.comments && waterrise.withResolved",
+          "group": "navigation@0"
+        },
+        {
+          "command": "waterrise.commentsOnlyHere",
+          "when": "view == waterrise.comments && !waterrise.commentsOnlyHere",
+          "group": "navigation@1"
+        },
+        {
+          "command": "waterrise.commentsShowAll",
+          "when": "view == waterrise.comments && waterrise.commentsOnlyHere",
+          "group": "navigation@1"
         }
       ],
       "view/item/context": [
         {
-          "command": "waterrise.approve",
-          "when": "viewItem =~ /\\bapprovable\\b/",
-          "group": "inline@1"
-        },
-        {
-          "command": "waterrise.disapprove",
-          "when": "viewItem =~ /\\bapprovable\\b/",
-          "group": "inline@2"
-        },
-        {
-          "command": "waterrise.tick",
-          "when": "viewItem =~ /\\btickable\\b/",
+          "command": "waterrise.openFile",
+          "when": "viewItem == item",
           "group": "inline@1"
         },
         {
           "command": "waterrise.open",
-          "when": "viewItem =~ /\\bopenable\\b/",
-          "group": "inline@9"
-        },
-        {
-          "command": "waterrise.act",
-          "when": "viewItem =~ /\\bwaiting\\b/",
-          "group": "1_act@1"
-        },
-        {
-          "command": "waterrise.approve",
-          "when": "viewItem =~ /\\bapprovable\\b/",
-          "group": "1_act@2"
-        },
-        {
-          "command": "waterrise.disapprove",
-          "when": "viewItem =~ /\\bapprovable\\b/",
-          "group": "1_act@3"
-        },
-        {
-          "command": "waterrise.tick",
-          "when": "viewItem =~ /\\btickable\\b/",
-          "group": "1_act@4"
-        },
-        {
-          "command": "waterrise.untick",
-          "when": "viewItem =~ /\\buntickable\\b/",
-          "group": "1_act@5"
-        },
-        {
-          "command": "waterrise.comment",
-          "when": "viewItem =~ /\\bcommentable\\b/",
-          "group": "2_talk@1"
-        },
-        {
-          "command": "waterrise.pause",
-          "when": "viewItem =~ /\\bpausable\\b/",
-          "group": "2_talk@2"
-        },
-        {
-          "command": "waterrise.resume",
-          "when": "viewItem =~ /\\bresumable\\b/",
-          "group": "2_talk@2"
-        },
-        {
-          "command": "waterrise.open",
-          "when": "viewItem =~ /\\bopenable\\b/",
-          "group": "3_open@1"
+          "when": "viewItem == item || viewItem == repo",
+          "group": "1_open@1"
         },
         {
           "command": "waterrise.openInBrowser",
-          "when": "viewItem =~ /\\bopenable\\b/",
-          "group": "3_open@2"
+          "when": "viewItem == item || viewItem == repo",
+          "group": "1_open@2"
         },
         {
           "command": "waterrise.openFile",
-          "when": "viewItem =~ /\\bitem\\b/",
-          "group": "3_open@3"
+          "when": "viewItem == item",
+          "group": "1_open@3"
+        },
+        {
+          "command": "waterrise.replyComment",
+          "when": "viewItem == thread-open || viewItem == thread-resolved",
+          "group": "inline@1"
+        },
+        {
+          "command": "waterrise.resolveComment",
+          "when": "viewItem == thread-open",
+          "group": "inline@2"
+        },
+        {
+          "command": "waterrise.reopenComment",
+          "when": "viewItem == thread-resolved",
+          "group": "inline@2"
+        },
+        {
+          "command": "waterrise.openComment",
+          "when": "viewItem == thread-open || viewItem == thread-resolved",
+          "group": "inline@3"
+        },
+        {
+          "command": "waterrise.replyComment",
+          "when": "viewItem == thread-open || viewItem == thread-resolved",
+          "group": "1_thread@1"
+        },
+        {
+          "command": "waterrise.resolveComment",
+          "when": "viewItem == thread-open",
+          "group": "1_thread@2"
+        },
+        {
+          "command": "waterrise.reopenComment",
+          "when": "viewItem == thread-resolved",
+          "group": "1_thread@2"
+        },
+        {
+          "command": "waterrise.openComment",
+          "when": "viewItem == thread-open || viewItem == thread-resolved",
+          "group": "1_thread@3"
         }
       ],
       "commandPalette": [
         {
-          "command": "waterrise.act",
-          "when": "false"
-        },
-        {
           "command": "waterrise.open",
           "when": "false"
         },
@@ -327,31 +326,19 @@
           "when": "false"
         },
         {
-          "command": "waterrise.approve",
+          "command": "waterrise.replyComment",
           "when": "false"
         },
         {
-          "command": "waterrise.disapprove",
+          "command": "waterrise.resolveComment",
           "when": "false"
         },
         {
-          "command": "waterrise.tick",
+          "command": "waterrise.reopenComment",
           "when": "false"
         },
         {
-          "command": "waterrise.untick",
-          "when": "false"
-        },
-        {
-          "command": "waterrise.comment",
-          "when": "false"
-        },
-        {
-          "command": "waterrise.pause",
-          "when": "false"
-        },
-        {
-          "command": "waterrise.resume",
+          "command": "waterrise.openComment",
           "when": "false"
         }
       ]
@@ -382,15 +369,10 @@
           ],
           "default": "editor",
           "enumDescriptions": [
-            "A plan's page in an editor tab",
-            "A plan's page in the browser"
+            "The page in an editor tab",
+            "The page in the browser"
           ],
-          "description": "Where a plan's full page opens."
-        },
-        "waterrise.showDone": {
-          "type": "boolean",
-          "default": false,
-          "description": "Show the done/ lane in Projects."
+          "description": "Where a project's or plan's page opens."
         }
       }
     }

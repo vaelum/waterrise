@@ -76,6 +76,10 @@ input, textarea, button { font: inherit; }
 .crumbs li > * { display: block; padding: 5px 0; color: var(--muted); text-decoration: none; overflow-wrap: anywhere; }
 .crumbs a:hover { color: var(--fg); }
 .crumbs [aria-current="page"] { color: var(--fg); box-shadow: inset 0 -2px 0 var(--accent); }
+.top .right { grid-column: 3; justify-self: end; display: flex; align-items: center; gap: 10px; min-width: 0; }
+.work-plan { min-height: 30px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--accent);
+  background: var(--accent); color: var(--on-accent); font: 600 13px/1 var(--font-ui); white-space: nowrap; cursor: pointer; }
+.work-plan:hover { filter: brightness(1.08); }
 .live { display: inline-flex; align-items: center; gap: 7px; min-height: 28px; padding: 0 11px; margin-left: auto; justify-self: end; grid-column: 3;
   border: 1px solid var(--border); border-radius: 999px; font: 12px/1.3 var(--font-mono); color: var(--muted); max-width: 100%; }
 .live .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 3px rgb(108 197 150 / .18); }
@@ -200,6 +204,10 @@ body[data-view="repo"] h1 { font-size: clamp(2.5rem, 6vw, 4rem); line-height: 1;
 .lane-head h2 { font: 600 14px/1.4 var(--font-mono); letter-spacing: 0; margin: 0; }
 .lane-head .count { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .lane-list { flex: 1; list-style: none; margin: 0; padding: 0 0 8px; min-height: 3em; border-radius: 8px; }
+/* The lanes stay within one screen, each scrolling by itself (amos,
+   2026-11-29): a long lane no longer pushes notes and reports far down. */
+.lane { max-height: max(22rem, calc(100vh - 150px)); max-height: max(22rem, calc(100dvh - 150px)); }
+.lane-list { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; margin: 0 -4px; padding: 0 4px 8px; }
 .lane-list.no-drop { outline: 2px dashed var(--bad); outline-offset: 2px; cursor: no-drop; }
 .lane-list.can-drop { outline: 2px dashed var(--accent); outline-offset: 2px; }
 .lane-why { color: var(--bad); padding: 0 4px 8px; font: 13px/1.45 var(--font-ui); }
@@ -494,7 +502,7 @@ details.protocol.protocol-live > summary::after { content: " · following"; colo
 /* The chat beside a plan (p-pw7ft8 s7-3). */
 .chat { margin-top: 14px; padding-top: 4px; border-top: 1px solid var(--border); }
 .chat h3 { margin: 10px 0 8px; }
-.chat-log { display: flex; flex-direction: column; gap: 8px; max-height: 22rem; overflow-y: auto; overscroll-behavior: contain;
+.chat-log { display: flex; flex-direction: column; gap: 8px; max-height: 30rem; overflow-y: auto; overscroll-behavior: contain;
   margin-bottom: 10px; padding-right: 2px; }
 .chat-msg { max-width: 92%; padding: 6px 10px; border-radius: 10px; font: 14px/1.45 var(--font-ui); overflow-wrap: anywhere; }
 .chat-msg .prose p { margin: 0 0 .3em; } .chat-msg .prose > :last-child { margin-bottom: 0; }
@@ -514,3 +522,68 @@ details.protocol.protocol-live > summary::after { content: " · following"; colo
 .card-pause.on { color: var(--warn); border-color: var(--warn); }
 .item-card.paused { border-color: var(--warn); }
 .pause-btn { white-space: nowrap; }
+
+/* ---- a report: its document fills the window (amos, 2026-11-29) ---------- */
+body[data-view="report"] { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
+body[data-view="report"] main { flex: 1; min-height: 0; max-width: none; padding: 0; margin: 0; }
+.report-stage { position: relative; width: 100%; height: 100%; }
+.report-frame { display: block; width: 100%; height: 100%; border: 0; background: #fff; }
+.report-bubble { position: absolute; right: 20px; bottom: 20px; z-index: 4; width: 52px; height: 52px; padding: 0;
+  border-radius: 50%; border: 1px solid var(--accent); background: var(--accent); color: var(--on-accent);
+  display: grid; place-items: center; box-shadow: 0 6px 20px rgb(0 0 0 / .35); font-size: 22px; line-height: 1; }
+.report-bubble:hover { filter: brightness(1.08); }
+.report-bubble .count { position: absolute; top: -4px; right: -4px; min-width: 20px; height: 20px; padding: 0 5px;
+  border-radius: 10px; background: var(--warn); color: #1a1206; font: 700 11px/20px var(--font-ui); text-align: center; }
+.report-hint { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 4;
+  display: flex; align-items: center; gap: 6px; padding: 6px 8px 6px 14px; border-radius: 999px;
+  background: var(--surface); border: 1px solid var(--accent); font: 14px/1.4 var(--font-ui); box-shadow: 0 6px 20px rgb(0 0 0 / .35); }
+.report-hint button { margin-left: 6px; padding: 4px 12px; border-radius: 999px; font-size: 13px; }
+.report-sheet { position: absolute; right: 16px; bottom: 16px; left: 16px; z-index: 4; margin-left: auto;
+  width: auto; max-width: 34rem; max-height: min(70%, 44rem); display: flex; flex-direction: column;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+  box-shadow: 0 12px 40px rgb(0 0 0 / .45); font: 14px/1.5 var(--font-ui); }
+.sheet-head { display: flex; align-items: center; gap: 12px; padding: 10px 10px 10px 16px; border-bottom: 1px solid var(--border); }
+.sheet-head h2 { margin: 0; font: 650 16px/1.3 var(--font-ui); letter-spacing: 0; margin-right: auto; }
+.sheet-close { flex: none; width: 30px; height: 30px; padding: 0; border-radius: 50%; font-size: 18px; line-height: 1; }
+.sheet-list { flex: 1; min-height: 3rem; overflow-y: auto; padding: 12px 16px 4px; }
+.anchor-chip { display: inline-block; text-align: left; padding: 0; margin: 2px 0; font-size: 13px; }
+.anchor-label code { font-size: 12px; }
+.sheet-compose { border-top: 1px solid var(--border); padding: 10px 16px 14px; }
+.sheet-compose textarea { margin-top: 6px; font: 14px/1.5 var(--font-ui); }
+.sheet-compose .row { display: flex; align-items: center; gap: 10px; margin-top: 8px; flex-wrap: wrap; }
+.sheet-compose .row button { padding: 7px 14px; border-radius: 8px; }
+.sheet-compose .grow { flex: 1; }
+.sheet-target { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font-size: 13px; }
+
+/* ---- comment threads (amos, 2026-11-29) ---------------------------------- */
+.thread { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin: 0 0 12px;
+  background: var(--surface); font: 14px/1.5 var(--font-ui); transition: box-shadow .4s; }
+.thread.flash { box-shadow: 0 0 0 2px var(--accent); }
+.thread-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.thread-id { margin-left: auto; }
+.thread-msgs { display: flex; flex-direction: column; gap: 6px; }
+.msg { max-width: 92%; padding: 6px 10px; border-radius: 10px; overflow-wrap: anywhere; }
+.msg.mine { align-self: flex-end; background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border)); }
+.msg.agent { align-self: flex-start; background: var(--surface-2); border: 1px solid var(--border); }
+.msg.agent.done { border-color: var(--ok); background: var(--ok-soft); }
+.msg-meta { font-size: 12px; color: var(--muted); margin-bottom: 1px; }
+.msg-meta strong { color: var(--fg); font-weight: 600; }
+.msg .prose p { margin: 0 0 .35em; }
+.msg .prose > :last-child { margin-bottom: 0; }
+.thread-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+.thread-actions button { padding: 5px 12px; border-radius: 8px; font-size: 13px; }
+.thread-actions .grow { flex: 1; }
+.thread-reply textarea { margin-top: 8px; font: 14px/1.5 var(--font-ui); }
+button.resolve { border-color: var(--ok); color: var(--ok); }
+button.resolve:hover { background: var(--ok-soft); border-color: var(--ok); }
+details.thread { background: transparent; }
+details.thread > summary { display: flex; align-items: center; gap: 8px; cursor: pointer; list-style: none; min-width: 0; }
+details.thread > summary::-webkit-details-marker { display: none; }
+details.thread > summary .thread-head { display: contents; }
+details.thread > summary .thread-id { order: 9; }
+details.thread > summary .thread-gist { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+details.thread[open] > summary { margin-bottom: 10px; }
+details.thread[open] > summary .thread-gist { visibility: hidden; }
+.resolved-threads > summary { cursor: pointer; margin: 4px 0 10px; }
+.new-thread textarea { font: 14px/1.5 var(--font-ui); }
+.chat-log .thread { margin-bottom: 0; }

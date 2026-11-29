@@ -16,7 +16,20 @@ too. Agents read it through `status` and `gate`, never by hand.
                                 "at": "…", "sha256": "…", "snapshot": {...}}},
       "plan_approval": {"verdict": …, "note": "", "at": "…", "sha256": "…", "snapshot": [...]},
       "comments":  [{"id": "c1", "on": "<local or ''>", "text": "…", "at": "…",
-                     "resolved"?: {"at": "…", "note": "…"}}],
+                     "anchor"?: {"selector": "…", "text": "…", "tag": "…"},
+                     "replies": [{"by": "agent" | "user", "text": "…", "at": "…", "done"?: true}],
+                     "resolved"?: {"at": "…", "by": "user" | "migrated"}}],
+      "threads":   2,
+
+A comment is a thread (amos, 2026-11-29): the user's first message is its
+`text`, then `replies` from either side. Only the user resolves a thread, in
+the page; the agent's `resolve` is a reply marked `done`. It waits on the agent
+while the last message is the user's. `threads` says the file is in this form:
+an older file is read as if it were (`_as_threads`), and written so the next
+time it changes.
+
+A comment on a report may have an `anchor`: the element of its document the
+user clicked, as a CSS selector, the start of its text and its tag.
       "order"?:    {"folder": "todo", "rank": 2, "at": "…"}
     }
 
@@ -53,9 +66,50 @@ def now() -> str:
     return _dt.datetime.now(_dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
+THREADS = 2
+
+
 def empty(item: str) -> dict:
     return {"format": FORMAT, "item": item, "decisions": {}, "steps": {}, "approvals": {},
-            "comments": []}
+            "comments": [], "threads": THREADS}
+
+
+def _as_threads(data: dict) -> None:
+    """Comments from before threads, as threads (amos, 2026-11-29): one with an
+    answer was dealt with, so it is resolved; one the agent marked handled
+    keeps its note as the agent's last reply. One without either stays open."""
+    if data.get("threads") == THREADS:
+        return
+    for c in data.get("comments") or []:
+        if not isinstance(c, dict):
+            continue
+        replies = c.get("replies") if isinstance(c.get("replies"), list) else []
+        for r in replies:
+            if isinstance(r, dict):
+                r.setdefault("by", "agent")
+        old = c.get("resolved")
+        if isinstance(old, dict):
+            replies.append({"by": "agent", "text": str(old.get("note") or "handled"),
+                            "at": str(old.get("at") or c.get("at") or ""), "done": True})
+        if old or replies:
+            last = replies[-1].get("at") if replies and isinstance(replies[-1], dict) else None
+            c["resolved"] = {"at": str(last or c.get("at") or ""), "by": "migrated"}
+        c["replies"] = replies
+    data["threads"] = THREADS
+
+
+def messages(c: dict) -> list[dict]:
+    """A thread's messages in order: the user's first, then the replies."""
+    first = {"by": "user", "text": str(c.get("text") or ""), "at": str(c.get("at") or "")}
+    return [first] + [r for r in (c.get("replies") or []) if isinstance(r, dict)]
+
+
+def waits_on(c: dict) -> str | None:
+    """Who a thread waits on: the agent while the last word is the user's, the
+    user once the agent has answered; nobody once the user resolved it."""
+    if c.get("resolved"):
+        return None
+    return "agent" if messages(c)[-1].get("by") == "user" else "user"
 
 
 def read(path: Path, item: str = "") -> dict:
@@ -73,7 +127,9 @@ def read(path: Path, item: str = "") -> dict:
         base["_error"] = "not a JSON object"
         return base
     for key, value in base.items():
-        data.setdefault(key, value)
+        if key != "threads":
+            data.setdefault(key, value)
+    _as_threads(data)
     return data
 
 
@@ -143,6 +199,17 @@ def update_assignments(path: Path, change: Callable[[dict[str, dict]], None]) ->
         change(plans)
         write(path, {"format": FORMAT, "plans": plans})
         return plans
+
+
+def comment_target(c: dict) -> str:
+    """What a comment is on, for a line an agent reads: the element of a
+    report, a local id, or "" for the whole item."""
+    a = c.get("anchor")
+    if isinstance(a, dict) and a.get("selector"):
+        text = str(a.get("text") or "")
+        text = text if len(text) <= 60 else text[:57] + "..."
+        return f"<{a.get('tag') or 'element'}> \"{text}\" ({a['selector']})"
+    return str(c.get("on") or "")
 
 
 def next_comment_id(data: dict) -> str:

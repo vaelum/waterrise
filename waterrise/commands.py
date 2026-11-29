@@ -395,10 +395,17 @@ def cmd_show(ctx: Ctx, args) -> int:
     for fnd in it.findings():
         out.append(f"  {fnd.get('id')} [{fnd.get('severity')}, {fnd.get('state', 'open')}] {fnd.get('title')}")
     for c in ans.get("comments", []):
-        state = "handled" if c.get("resolved") else "open"
-        out.append(f"  comment {c.get('id')} ({state}) on {c.get('on') or 'the item'}: {c.get('text')}")
+        out.append(f"  comment {c.get('id')} ({_thread_state(c)}) on {answers_mod.comment_target(c) or 'the item'}: "
+                   f"{c.get('text')}")
+        for r in (c.get("replies") or [])[-3:]:
+            out.append(f"      {r.get('by', 'agent')}{' (done)' if r.get('done') else ''}: {r.get('text')}")
     ui.plain("\n".join(out))
     return 0
+
+
+def _thread_state(c: dict) -> str:
+    who = answers_mod.waits_on(c)
+    return "resolved" if who is None else "for you" if who == "agent" else "answered"
 
 
 def _folders_for(ctx: Ctx, everywhere: bool) -> list[tuple[str, folder_mod.Folder]]:
@@ -469,7 +476,9 @@ def cmd_list(ctx: Ctx, args) -> int:
                     if c.get("resolved") and not args.all:
                         continue
                     rows.append(base | {"local": c.get("id"), "on": c.get("on"), "text": c.get("text"),
-                                        "resolved": c.get("resolved")})
+                                        "anchor": c.get("anchor"), "target": answers_mod.comment_target(c),
+                                        "replies": c.get("replies") or [], "waits_on": answers_mod.waits_on(c),
+                                        "state": _thread_state(c), "resolved": c.get("resolved")})
             elif args.what == "findings":
                 for fnd in it.findings():
                     if fnd.get("state", "open") != "open" and not args.all:
@@ -514,8 +523,9 @@ def cmd_list(ctx: Ctx, args) -> int:
         elif args.what == "approvals":
             ui.plain(f"{ref:28} {r['approval']:11} {r['title']}")
         elif args.what == "comments":
-            state = "handled" if r["resolved"] else "open"
-            ui.plain(f"{ref:28} {state:8} on {r['on'] or 'the item'}: {r['text']}")
+            ui.plain(f"{ref:28} {r['state']:8} on {r['target'] or 'the item'}: {r['text']}")
+            for m in r["replies"][-2:]:
+                ui.plain(ui.dim(f"{'':28}   {m.get('by', 'agent')}{' (done)' if m.get('done') else ''}: {m.get('text')}"))
         elif args.what == "findings":
             ui.plain(f"{ref:28} {r['severity']:8} {r['state']:9} {r['title']}")
     return 0
@@ -576,26 +586,31 @@ def cmd_gate(ctx: Ctx, args) -> int:
 
 
 def cmd_resolve(ctx: Ctx, args) -> int:
+    """Say a comment is dealt with: a reply marked done, with what was done.
+    The thread stays open until the user resolves it in the page."""
     f = _typed(ctx)
     it = _item(f, args.id)
     ans = f.answers(it.id)
     if not any(c.get("id") == args.comment for c in ans.get("comments", [])):
         raise WaterriseError(f"{it.id} has no comment {args.comment}", hint=f"{prog()} status {it.id}")
+    note = (args.note or "").strip()
+    if not note:
+        raise WaterriseError("say what was done about it: --note TEXT")
     if ctx.would(f"mark comment {args.comment} of {it.id} as handled"):
         return 0
 
     def change(d: dict) -> None:
         for c in d.get("comments", []):
             if c.get("id") == args.comment:
-                c["resolved"] = {"at": answers_mod.now(), "note": args.note}
+                c.setdefault("replies", []).append({"by": "agent", "text": note, "at": answers_mod.now(), "done": True})
     answers_mod.update(f.answers_path(it.id), it.id, change)
-    ui.ok(f"{it.id} {args.comment}", "handled")
+    ui.ok(f"{it.id} {args.comment}", "handled; the user resolves it in the page")
     return 0
 
 
 def cmd_reply(ctx: Ctx, args) -> int:
-    """The agent's answer under a comment, shown with it in the page's chat. It
-    does not mark the comment handled; `resolve` does, once the work is done."""
+    """The agent's answer in a comment's thread. The thread waits on the user
+    then, who answers in it or resolves it."""
     f = _typed(ctx)
     it = _item(f, args.id)
     ans = f.answers(it.id)
@@ -1119,10 +1134,10 @@ def nodes() -> list[Node]:
         Node("gate", "exit 0 only if the step (or the plan) is approved and unchanged since",
              args=[arg("id"), arg("step", nargs="?", help="the gated step; without it, the plan")],
              func=cmd_gate),
-        Node("reply", "answer a user's comment, or a message in the page's chat, without marking it handled",
+        Node("reply", "answer in a comment's thread, or a message in the page's chat",
              args=[arg("id"), arg("comment", help="c1, c2, …"), arg("text", nargs="+", help="the answer")],
              func=cmd_reply),
-        Node("resolve", "mark a user's comment as handled",
+        Node("resolve", "say a comment is handled, with what was done; the user resolves the thread",
              args=[arg("id"), arg("comment", help="c1, c2, …"),
                    arg("--note", required=True, help="what was done about it")],
              func=cmd_resolve),

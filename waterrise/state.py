@@ -397,11 +397,17 @@ def summarize(item: Item, ans: dict, *, plan_approval_required: bool = True,
                                                     "look again (the agent is not blocked)"))
 
     for c in ans.get("comments", []):
-        # Answered (`waterrise reply`) or handled (`resolve`): it waits on the
-        # user now, who writes again to go on (p-pw7ft8, decision `chat`).
-        if not c.get("resolved") and not c.get("replies"):
-            s.for_agent.append(("comment", str(c.get("id", "")),
-                                (f"on {c['on']}: " if c.get("on") else "") + str(c.get("text", ""))))
+        # A thread waits on the agent while the last word is the user's: a
+        # first message, or a reply to what the agent said. Only the user
+        # resolves one (amos, 2026-11-29).
+        if answers_mod.waits_on(c) != "agent":
+            continue
+        msgs = answers_mod.messages(c)
+        text = str(c.get("text", ""))
+        if len(msgs) > 1:
+            text += f" (now: {msgs[-1].get('text', '')})"
+        on = answers_mod.comment_target(c)
+        s.for_agent.append(("comment", str(c.get("id", "")), (f"on {on}: " if on else "") + text))
 
     if item.kind == "review":
         for f in item.findings():

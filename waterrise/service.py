@@ -49,7 +49,11 @@ API (JSON):
     PUT    /api/r/<slug>/step/<id>/<local>        {state: "done" | "open"}  (user steps)
     PUT    /api/r/<slug>/approval/<id>/<local>    {verdict, note}           (gated steps)
     PUT    /api/r/<slug>/approval/<id>            {verdict, note}           (the plan)
-    POST   /api/r/<slug>/comment/<id>             {on, text}
+    POST   /api/r/<slug>/comment/<id>             {on, text, anchor?}: a new thread; anchor,
+                                          on a report only, is the element it is on:
+                                          {selector, text, tag} from report-pick.js
+    POST   /api/r/<slug>/comment/<id>/<c…>        {text}: the user's reply; reopens it
+    PUT    /api/r/<slug>/comment/<id>/<c…>        {resolved}: the user resolves or reopens it
     PUT    /api/r/<slug>/worktree/<id>            {name}: assign a plan to a worktree;
                                           null for none
     PUT    /api/r/<slug>/order/<folder>           {ids}: the folder's items, in the
@@ -120,9 +124,24 @@ CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' 
 # opaque origin wherever it is opened, framed by the page or on its own;
 # `default-src 'none'` leaves it no fetch, no remote script, style, font or
 # image, and no way to send anything out; only the page may frame it.
+# frame-ancestors is checked against every frame above it, not only its parent:
+# in the VS Code extension's tab the page is itself framed by VS Code's
+# webview, so those schemes are allowed here as in CSP, or every report there
+# is a blank frame.
 REPORT_CSP = ("sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; "
               "style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; "
-              "base-uri 'none'; form-action 'none'; frame-ancestors 'self'")
+              "base-uri 'none'; form-action 'none'; frame-ancestors 'self' vscode-webview: vscode-file:")
+# A comment's id in its thread's address: c1, c2, …
+ID_LOCAL_COMMENT = re.compile(r"^c[0-9]{1,6}$")
+
+
+def with_picker(html: bytes) -> bytes:
+    """A report's document with the element picker at its end
+    (static/report-pick.js): the frame's half of comments on an element. It is
+    inline because REPORT_CSP allows no script from anywhere; after the
+    document's own end, so the report's markup is all there when it runs."""
+    script = (STATIC / "report-pick.js").read_bytes()
+    return html + b"\n<script>\n" + script.replace(b"</", b"<\\/") + b"</script>\n"
 
 
 def _version() -> str:
@@ -485,6 +504,15 @@ def _home_view(home: folder_mod.Home | None, known: list) -> dict | None:
     return {"name": home.name, "branch": branch, "path": str(home.checkout)}
 
 
+def thread_view(c: dict) -> dict:
+    out = {"id": c.get("id"), "on": c.get("on") or "", "target": answers_mod.comment_target(c),
+           "text": c.get("text"), "at": c.get("at"), "waits_on": answers_mod.waits_on(c),
+           "resolved": c.get("resolved"), "count": len(answers_mod.messages(c))}
+    if not c.get("resolved"):
+        out["replies"] = c.get("replies") or []
+    return out
+
+
 def repo_view(entry: dict, *, deep: bool = True) -> dict:
     missing = not Path(entry["planning"]).is_dir()
     out = {"slug": entry["slug"], "name": entry.get("name"), "path": entry["path"],
@@ -528,6 +556,9 @@ def repo_view(entry: dict, *, deep: bool = True) -> dict:
         s["needed_by"] = list(dict.fromkeys(needed_by.get(it.id, [])))
         if it.kind == "report":
             s["about"] = str(it.data.get("about") or "").split("/")[0] or None
+        # The user's threads, for the extension's Comments view: whole while
+        # open, a line each once resolved.
+        s["threads"] = [thread_view(c) for c in ans.get("comments", []) if isinstance(c, dict)]
         # The lanes it may be dragged to, and why not the others: the same
         # rules `planning move` checks, so the page can refuse a drop up front.
         if it.folder in STATE_FOLDERS:
@@ -1027,7 +1058,7 @@ class Handler(BaseHTTPRequestHandler):
         doc = check_mod.report_document(it).resolve()
         if not doc.is_relative_to(it.path.parent.resolve()) or not doc.is_file():
             return self._error(404, "the report's document is missing")
-        return self._send(200, doc.read_bytes(), "text/html; charset=utf-8",
+        return self._send(200, with_picker(doc.read_bytes()), "text/html; charset=utf-8",
                           {"Content-Security-Policy": REPORT_CSP, "Referrer-Policy": "no-referrer",
                            "Cache-Control": "no-store"})
 
@@ -1352,6 +1383,41 @@ class Handler(BaseHTTPRequestHandler):
             answers_mod.update(path, it.id, change)
             return self._json(200, {"paused": want})
 
+        if what == "comment" and local is not None:
+            # The user's side of a thread (amos, 2026-11-29): a reply, which
+            # reopens a resolved thread, or resolving and reopening it.
+            if not ID_LOCAL_COMMENT.match(local):
+                return self._error(404, "no such comment")
+            if method == "POST":
+                text = body.get("text")
+                if not isinstance(text, str) or not text.strip():
+                    return self._error(400, "a reply needs text")
+            elif method == "PUT":
+                if not isinstance(body.get("resolved"), bool):
+                    return self._error(400, "resolved must be true or false")
+            else:
+                return self._error(404, "not found")
+            found = {}
+
+            def change(d: dict) -> None:
+                c = next((c for c in d.get("comments", []) if c.get("id") == local), None)
+                if c is None:
+                    return
+                found["c"] = c
+                if method == "POST":
+                    c.setdefault("replies", []).append({"by": "user", "text": text.strip(), "at": answers_mod.now()})
+                    c.pop("resolved", None)
+                elif body["resolved"]:
+                    c["resolved"] = {"at": answers_mod.now(), "by": "user"}
+                else:
+                    c.pop("resolved", None)
+            if not any(c.get("id") == local for c in f.answers(it.id).get("comments", [])):
+                return self._error(404, "no such comment")
+            answers_mod.update(path, it.id, change)
+            c = found.get("c") or {}
+            return self._json(200, {"id": local, "resolved": bool(c.get("resolved")),
+                                    "waits_on": answers_mod.waits_on(c) if c else None})
+
         if what == "comment" and method == "POST":
             on = body.get("on") or ""
             text = (body.get("text") or "").strip()
@@ -1359,17 +1425,44 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error(400, "on must be empty or a local id of this item")
             if not text:
                 return self._error(400, "a comment needs text")
+            anchor = body.get("anchor")
+            if anchor is not None:
+                anchor, problem = _anchor(anchor, it.kind)
+                if problem:
+                    return self._error(400, problem)
             created = {}
 
             def change(d: dict) -> None:
                 cid = answers_mod.next_comment_id(d)
                 created["id"] = cid
-                d.setdefault("comments", []).append({"id": cid, "on": on, "text": text,
-                                                     "at": answers_mod.now()})
+                entry = {"id": cid, "on": on, "text": text, "at": answers_mod.now()}
+                if anchor:
+                    entry["anchor"] = anchor
+                d.setdefault("comments", []).append(entry)
             answers_mod.update(path, it.id, change)
             return self._json(200, {"id": created["id"]})
 
         return self._error(404, "not found")
+
+
+def _anchor(raw: object, kind: str) -> tuple[dict | None, str]:
+    """The element of a report a comment is on, as the picker in the report's
+    frame described it: a CSS selector, the start of its text, its tag. Only a
+    report has elements; the frame is the report's, so every part is checked
+    and cut to size here."""
+    if kind != "report":
+        return None, "only a comment on a report is on an element"
+    if not isinstance(raw, dict):
+        return None, "anchor must be {selector, text, tag}"
+    out = {}
+    for key, most in (("selector", 600), ("text", 200), ("tag", 24)):
+        val = raw.get(key, "")
+        if not isinstance(val, str):
+            return None, f"anchor.{key} must be text"
+        out[key] = " ".join(val.split())[:most]
+    if not out["selector"]:
+        return None, "anchor.selector is empty"
+    return out, ""
 
 
 # --------------------------------------------------------------------------- #
@@ -1421,23 +1514,41 @@ def restart_soon(server: ThreadingHTTPServer) -> None:
     threading.Thread(target=server.shutdown, daemon=True).start()
 
 
-def _reexec() -> None:
-    """This process again, with the arguments it was started with. On POSIX in
-    place: the pid stays, so systemd's unit and service.json still name it and
-    no supervisor takes the exit for a stop. Windows has no such exec: a new
-    detached process, the way `serve` starts one, and this one ends."""
+# The port a restarted service binds again: the one it had, not the one asked
+# for (0, "any", would give it another and leave every page on the old one).
+RESTART_PORT_ENV = "WATERRISE_RESTART_PORT"
+
+
+def _reexec(port: int | None = None) -> None:
+    """This process again, with the arguments it was started with, on `port`.
+    On POSIX in place: the pid stays, so systemd's unit and service.json still
+    name it and no supervisor takes the exit for a stop. Windows has no such
+    exec: a new detached process, the way `serve` starts one, writing to the
+    same log, and this one ends."""
     argv = [sys.executable, *(getattr(sys, "orig_argv", None) or [sys.executable, *sys.argv])[1:]]
+    if port:
+        os.environ[RESTART_PORT_ENV] = str(port)
     sys.stderr.write(f"{answers_mod.now()} restarting: {' '.join(argv)}\n")
     sys.stderr.flush()
     if os.name == "nt":
         from . import client as client_mod
-        subprocess.Popen(argv, stdin=subprocess.DEVNULL, close_fds=True, **client_mod._detached())
+        out = {k: stream for k, stream in (("stdout", sys.stdout), ("stderr", sys.stderr))
+               if stream is not None and _has_fileno(stream)}
+        subprocess.Popen(argv, stdin=subprocess.DEVNULL, close_fds=True, **out, **client_mod._detached())
         os._exit(0)
     os.execv(sys.executable, argv)
 
 
+def _has_fileno(stream) -> bool:
+    try:
+        stream.fileno()
+        return True
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def main(argv: list[str]) -> None:
-    port, state = int(argv[0]), Path(argv[1])
+    port, state = int(os.environ.pop(RESTART_PORT_ENV, "") or argv[0]), Path(argv[1])
     server = make_server(port, state)
     h = server.RequestHandlerClass
     info = {"service": SERVICE, "pid": os.getpid(), "port": h.port, "api": API, "version": h.version,
@@ -1467,5 +1578,5 @@ def main(argv: list[str]) -> None:
         except (OSError, ValueError):
             pass
         if getattr(server, "restart", False):
-            _reexec()
+            _reexec(h.port)
         sys.stderr.write(f"{answers_mod.now()} stopped\n")

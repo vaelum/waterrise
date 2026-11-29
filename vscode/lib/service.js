@@ -101,15 +101,17 @@ class Service {
 
   health() { return this.json('GET', '/api/health', null, { timeout: 3000 }); }
   repos() { return this.json('GET', '/api/repos'); }
-  item(slug, id) { return this.json('GET', `/api/r/${enc(slug)}/item/${enc(id)}`); }
   updateStatus(fetch) { return this.json('GET', '/api/update' + (fetch ? '?fetch=1' : ''), null, { timeout: 60000 }); }
   update() { return this.json('POST', '/api/update', {}, { auth: true }); }
   restart() { return this.json('POST', '/api/restart', {}, { auth: true }); }
-
-  put(slug, what, id, local, body) {
-    return this.json('PUT', `/api/r/${enc(slug)}/${what}/${enc(id)}` + (local ? `/${enc(local)}` : ''), body);
+  /** The user's side of a comment thread: a reply (which reopens it), or resolving and reopening it. */
+  replyThread(slug, id, cid, text) {
+    return this.json('POST', `/api/r/${encodeURIComponent(slug)}/comment/${encodeURIComponent(id)}/${encodeURIComponent(cid)}`, { text });
   }
-  comment(slug, id, on, text) { return this.json('POST', `/api/r/${enc(slug)}/comment/${enc(id)}`, { on, text }); }
+  resolveThread(slug, id, cid, resolved) {
+    return this.json('PUT', `/api/r/${encodeURIComponent(slug)}/comment/${encodeURIComponent(id)}/${encodeURIComponent(cid)}`, { resolved });
+  }
+
 
   /** Wait until a service answers whose instance is not `other` (a restart's new one). */
   async waitFor(other, { timeout = 60000, every = 500 } = {}) {
@@ -188,7 +190,6 @@ function parseSSE(text) {
   return { events, rest };
 }
 
-function enc(s) { return encodeURIComponent(String(s)); }
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
 module.exports = { Service, ServiceError, stateDir, parseSSE, HEADER, DEFAULT_PORT };

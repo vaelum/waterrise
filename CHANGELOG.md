@@ -7,6 +7,65 @@ accepts an installed waterrise that is at least the pin, as long as the pin is
 not older than `OLDEST_PIN` (the oldest one it still serves; a release that
 breaks its callers raises it). Keep these sections accurate before tagging.
 
+## [2026.11.5]
+
+### Added
+
+- **A report opens full-window, with comments on its elements.** Its page is
+  the document alone, under the header; the summary and the comments above
+  and below it are gone. A bubble at the bottom opens the comments in a sheet
+  over the report, its × at the top right: *Pick an element*, click anything in the report, and the
+  comment is on it (`anchor` in the answers file: a CSS selector, the start of
+  its text, its tag). Pins mark the elements with comments; a click on a pin
+  or on a comment's element shows the other. The service adds the picker to
+  the end of the document it serves; it talks to the page by `postMessage`
+  only, and the report stays sandboxed. `status`, `show` and `list comments`
+  name the element.
+- **Comments are threads.** A comment is now a conversation: your message,
+  then replies from both sides, shown as such everywhere: on a section, step
+  or decision, in a plan's chat, and in a report's sheet. Reply, resolve and
+  reopen from the page. Only you resolve a thread: `waterrise resolve` is now
+  the agent's reply marked done, and the thread then waits on you; if you
+  answer instead, it is the agent's again. `status`, `show` and `list
+  comments` show where each thread stands and its last replies. Existing
+  comments are read as threads, resolved when they had an answer (a reply or
+  the agent's resolve, whose note becomes its last reply); the file takes the
+  new form (`"threads": 2`) the next time it changes.
+- **A Comments view in VS Code.** Every thread you started, by plan or
+  report, answered ones first, with the messages under each; reply, resolve,
+  reopen and open the page at the thread from there. Its filter shows only
+  this folder's projects' threads, as the Projects view's does.
+- **Start work plan, from a plan's page in VS Code.** The header of a plan's
+  page in the extension's tab has a *Start work plan* button: it opens a new
+  Claude Code tab with `/mcp__work-plan__work_plan <id>` typed in, to start
+  with Enter. Without Claude Code in the window, the prompt is copied
+  instead. The page asks the extension through its tab, which passes on only
+  that message from the page's own frame.
+- **The lanes stay within one screen.** Each lane of a project's page scrolls
+  by itself, so a long one no longer pushes notes and reports far down.
+
+### Fixed
+
+- **A report shows in VS Code's tab.** Its document allowed only the page to
+  frame it, and a browser checks every frame above, so under VS Code's
+  webview it was refused and left blank.
+- **A restarted service keeps its port.** It started again with the arguments
+  it was first given, so one asked for any port (0) came back on another, and
+  every open page lost it. On Windows the restarted service now writes to the
+  same log as before.
+
+### Changed
+
+- **The VS Code extension opens the pages instead of answering in their
+  place.** It answered decisions, approvals, steps, comments and pause in
+  views of its own, a second way to do what the pages do. Now its one view,
+  Projects, lists each project's plans in progress and to do and opens their
+  pages in a tab; *Open This Folder's Project* (the status bar) and *Open a
+  Plan…* are the quick ways in. What the pages cannot do stays: a plan's file
+  in the editor, and, in a second view, Service, a flat list of update,
+  restart, start, the log and adding a workspace. The `waterrise.showDone`
+  setting is gone.
+
 ## [2026.11.4]
 
 ### Added

@@ -1,9 +1,13 @@
 # VS Code
 
-The extension in `vscode/` puts waterrise into VS Code: what waits on you,
-every project's plans, and the answers they need, without the browser. It
-talks to the same local service the pages use, through the same API, and
-keeps nothing of its own.
+The extension in `vscode/` is a quick way into waterrise's own pages from VS
+Code, and does what the pages cannot: open a plan's file in the editor, update
+waterrise, start and restart the service, show its log, add a workspace. It is
+not a second way to answer plans: decisions, approvals, steps and pausing are
+answered on the pages, which it opens in an editor tab. Your comment threads
+are the exception: the Comments view has them, and you reply in them, resolve
+and reopen them there too. It talks to
+the same local service the pages use and keeps nothing of its own.
 
 ## Install
 
@@ -20,22 +24,40 @@ to install from the Extensions view (… → Install from VSIX).
 
 ## What it shows
 
-- **Waiting on you**, in the activity bar: every decision, gate, plan approval
-  and step of yours, across projects, with the count on the view and in the
-  status bar. A click answers it: an option of a decision or your own answer,
-  Approve or Disapprove with a note, Mark done. A gate whose text changed since
-  your answer opens its page instead, where the review shows what changed.
-  A draft's questions show once the plan is in todo (or later).
-  The filter in the view's title bar narrows it, and the counts, to the
-  projects open in the window: a folder that is the project, lies in it, holds
-  it or is one of its worktrees. Each workspace remembers the choice.
-- **Projects**: each project's lanes, plans, open decisions, phases and
-  steps. A row's menu approves, ticks, comments, pauses or continues a plan,
-  opens its page in an editor tab or the browser, or opens the plan's file at
-  the step.
-- **The status bar**: the count, and a menu for the service.
+- **Projects**, in the activity bar: every project, this window's first, and
+  under each its plans in progress and to do. A click opens the project's or
+  the plan's page in an editor tab; a row's menu opens it in the browser, or
+  the plan's file in the editor. A project's row says how much waits on you
+  there, and the view's badge counts it; a draft's questions count once the
+  plan is in todo. The filter in the title bar shows only the projects open in
+  the window: a folder that is the project, lies in it, holds it or is one of
+  its worktrees. Each workspace remembers the choice.
+- **Comments**, the second view: every comment thread you started, by the
+  plan or report it is on, the ones the agent answered first; under each, its
+  messages. A thread waits on the agent while yours is the last word, and on
+  you once the agent answered; only you resolve it. Inline on a thread:
+  *Reply* (which reopens a resolved one), *Resolve* or *Reopen*, and *Open in
+  Its Page*, which opens the page at that thread. The badge counts the threads
+  the agent answered; the eye in the title bar shows the resolved ones too, and
+  the filter beside it only the threads of the projects open in the window (the
+  same rule as Projects', chosen apart from it, and remembered per workspace).
+- **Service**, the third view: a flat list of the service's things, each one
+  click. What runs (its version and address; a click opens the overview),
+  *Update waterrise…*, *Restart the service* (or *Start the service* when it
+  does not answer), *Show the service's log*, *Add this workspace's plans* when
+  a folder has plans waterrise does not know, and the overview in the browser.
+- **Start work plan**, in the header of a plan's page in its tab (not in the
+  browser): a new Claude Code tab with `/mcp__work-plan__work_plan <id>`
+  typed in; press Enter there to start. Without the Claude Code extension the
+  prompt is copied to paste where you work.
+- **Open This Folder's Project**: the status bar's button, and a command. One
+  project here opens its page; several, a pick; none, the overview (and the
+  offer to add a folder's `planning/` that waterrise does not know).
+- **Open a Plan…**: every plan of every project in one searchable pick, by
+  title, id or project.
+- **Open the Overview**: the index page, in a tab.
 
-The views follow the service's change stream, as the pages do.
+The view follows the service's change stream, as the pages do.
 
 ## The service from VS Code
 
@@ -56,10 +78,10 @@ that folder.
 
 `waterrise.port`, `waterrise.stateDirectory` and `waterrise.command` say where
 the service and the command are, when they are not where waterrise puts them.
-`waterrise.openItemsIn` opens a plan's page in an editor tab (`editor`) or the
-browser. `waterrise.showDone` shows the `done/` lane.
+`waterrise.openItemsIn` opens a page in an editor tab (`editor`) or the
+browser.
 
-## A plan's page in a tab
+## A page in a tab
 
 The tab frames the service's own page, so the review, the chat, protocols and
 dragging all work there. The page's Content-Security-Policy lets VS Code's

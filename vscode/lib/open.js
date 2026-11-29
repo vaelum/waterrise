@@ -1,0 +1,114 @@
+// Opening waterrise from VS Code: a project's or plan's page in a tab (or the
+// browser), this folder's project in one step, any plan from a quick pick, and
+// a plan's file in the editor. Nothing here writes: the pages answer.
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const vscode = require('vscode');
+const m = require('./model');
+const panel = require('./panel');
+
+class Opener {
+  /** @param {import('./service').Service} service  @param {import('./store').Store} store  @param {import('./control').Control} control */
+  constructor(service, store, control) {
+    this.service = service;
+    this.store = store;
+    this.control = control;
+  }
+
+  /** The page's path: a project's (a repo node) or an item's. */
+  pagePath(node) {
+    const repo = `/r/${encodeURIComponent(node.slug)}/`;
+    return node.id ? `${repo}i/${encodeURIComponent(node.id)}` : repo;
+  }
+
+  title(node) {
+    if (node.id) return (node.it && node.it.title) || node.id;
+    return (node.repo && (node.repo.name || node.repo.slug)) || node.slug;
+  }
+
+  /** A project's or plan's page, where `waterrise.openItemsIn` says. */
+  async open(node) {
+    if (!node) return;
+    const where = vscode.workspace.getConfiguration('waterrise').get('openItemsIn', 'editor');
+    if (where === 'browser') return this.openInBrowser(node);
+    return panel.open(this.service, this.pagePath(node), this.title(node));
+  }
+
+  /** An item's page at one of its comment threads. */
+  async openComment(node) {
+    if (!node) return;
+    const page = { type: 'item', slug: node.slug, id: node.id, it: node.it };
+    const anchor = `comment-${node.cid}`;
+    const where = vscode.workspace.getConfiguration('waterrise').get('openItemsIn', 'editor');
+    if (where === 'browser') {
+      const uri = vscode.Uri.parse(`${this.service.base()}${this.pagePath(page)}#${anchor}`);
+      return vscode.env.openExternal(await vscode.env.asExternalUri(uri));
+    }
+    return panel.open(this.service, this.pagePath(page), this.title(page), anchor);
+  }
+
+  async openInBrowser(node) {
+    const uri = vscode.Uri.parse(`${this.service.base()}${node ? this.pagePath(node) : '/'}`);
+    return vscode.env.openExternal(await vscode.env.asExternalUri(uri));
+  }
+
+  openIndex() { return panel.open(this.service, '/', 'waterrise'); }
+
+  /** This window's project: its page; a pick when there are several; the overview when none. */
+  async openHere() {
+    if (!this.store.up) return this.control.start();
+    const here = m.sortRepos(m.hereOnly(this.store.repos, this.store.workspacePaths()));
+    if (here.length === 1) return this.open({ type: 'repo', slug: here[0].slug, repo: here[0] });
+    if (here.length > 1) {
+      const pick = await vscode.window.showQuickPick(here.map(r => ({
+        label: r.name || r.slug, description: r.path, repo: r,
+      })), { title: 'Open which project?' });
+      if (pick) return this.open({ type: 'repo', slug: pick.repo.slug, repo: pick.repo });
+      return;
+    }
+    const unregistered = this.control.unregistered();
+    if (unregistered.length) {
+      const add = await vscode.window.showInformationMessage(
+        'waterrise does not know this folder\'s plans yet.', 'Add them', 'Open the overview');
+      if (add === 'Add them') {
+        await this.control.addWorkspace(unregistered);
+        const now = m.hereOnly(this.store.repos, this.store.workspacePaths());
+        if (now.length) return this.open({ type: 'repo', slug: now[0].slug, repo: now[0] });
+      }
+      if (add !== 'Open the overview') return;
+    }
+    return this.openIndex();
+  }
+
+  /** Any item of any project, by its title or id: this window's projects first, done last. */
+  async openPlan() {
+    if (!this.store.up) return this.control.start();
+    const items = m.allItems(this.store.repos, this.store.workspacePaths()).map(({ repo, it }) => ({
+      label: `$(${m.itemIcon(it)}) ${it.title || it.file}`,
+      description: `${repo.name || repo.slug} · ${it.folder}`,
+      detail: m.itemDescription(it),
+      node: { type: 'item', slug: repo.slug, id: it.id, it, repo },
+    }));
+    const pick = await vscode.window.showQuickPick(items, { title: 'Open a plan', matchOnDescription: true, matchOnDetail: true,
+                                                            placeHolder: 'A title, id or project' });
+    if (pick) return this.open(pick.node);
+  }
+
+  /** The item's file in the editor: in its worktree when it lives in one. */
+  async openFile(node) {
+    if (!node || !node.it) return;
+    const repo = node.repo || this.store.repo(node.slug);
+    const it = node.it;
+    const places = [];
+    if (it.home && it.home.path) places.push(path.join(it.home.path, path.relative(repo.path, repo.planning), it.file));
+    places.push(path.join(repo.planning, it.file));
+    const file = places.find(p => fs.existsSync(p));
+    if (!file) return vscode.window.showErrorMessage(`waterrise: ${it.file} is not where it should be (${places.join(', ')})`);
+    const doc = await vscode.workspace.openTextDocument(file);
+    await vscode.window.showTextDocument(doc);
+  }
+}
+
+module.exports = { Opener };

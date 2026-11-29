@@ -17,7 +17,7 @@ import pytest
 from tests.test_planning_service import put, repo, req, server, state  # noqa: F401 (fixtures)
 from tests.test_planning import plan_text
 from waterrise import __main__ as cli
-from waterrise import __version__, boot, client, install, selfupdate, service, vsix
+from waterrise import __version__, boot, client, install, selfupdate, service, vsix, windows
 
 REPO = Path(__file__).resolve().parent.parent
 EXT = REPO / "vscode"
@@ -63,15 +63,19 @@ def fake_code(tmp_path, monkeypatch):
     log = tmp_path / "code.log"
     listed = tmp_path / "listed"
     listed.write_text("", encoding="utf-8")
-    script = tmp_path / "code"
-    script.write_text(f"#!/bin/sh\necho \"$@\" >> {log}\n"
-                      f"if [ \"$1\" = --list-extensions ]; then cat {listed}; fi\n", encoding="utf-8")
-    script.chmod(0o755)
+    if os.name == "nt":
+        script = tmp_path / "code.cmd"
+        script.write_text(f'@echo off\r\necho %*>> "{log}"\r\n'
+                          f'if "%1"=="--list-extensions" type "{listed}"\r\n', encoding="utf-8")
+    else:
+        script = tmp_path / "code"
+        script.write_text(f"#!/bin/sh\necho \"$@\" >> {log}\n"
+                          f"if [ \"$1\" = --list-extensions ]; then cat {listed}; fi\n", encoding="utf-8")
+        script.chmod(0o755)
     monkeypatch.setattr(vsix, "code_cli", lambda: str(script))
     return log, listed
 
 
-@pytest.mark.skipif(os.name == "nt", reason="a /bin/sh `code`")
 def test_install_puts_the_extension_in_vscode_when_asked_and_refreshes_it_after(fake_code, capsys):
     from waterrise.context import Project
     log, listed = fake_code
@@ -80,7 +84,7 @@ def test_install_puts_the_extension_in_vscode_when_asked_and_refreshes_it_after(
     vsix.refresh(ctx, REPO, "2026.11.4.dev0", wanted=None)
     assert "--install-extension" not in log.read_text(encoding="utf-8"), "not in VS Code, not asked: left alone"
     vsix.refresh(ctx, REPO, "2026.11.4.dev0", wanted=True)
-    assert f"--install-extension {vsix.dirs.data() / 'waterrise.vsix'} --force" in log.read_text(encoding="utf-8")
+    assert f"--install-extension {vsix.dirs.data() / 'waterrise.vsix'} --force" in log.read_text(encoding="utf-8").replace('"', "")
     log.write_text("", encoding="utf-8")
     listed.write_text("vaelum.waterrise\n", encoding="utf-8")
     vsix.refresh(ctx, REPO, "2026.11.4.dev0", wanted=None)
@@ -194,12 +198,123 @@ def test_restart_ends_the_server_for_main_to_start_it_again(state):
 
 def test_the_restart_is_the_same_process_started_again(monkeypatch):
     seen = []
-    monkeypatch.setattr(sys, "orig_argv", ["python3", "-P", "-c", "boot", "/src", "8765", "/state"])
+    monkeypatch.setattr(sys, "orig_argv", ["python3", "-P", "-c", "boot", "/src", "0", "/state"])
     monkeypatch.setattr(os, "execv", lambda path, argv: seen.append((path, argv)))
+    monkeypatch.delenv(service.RESTART_PORT_ENV, raising=False)
     if os.name == "nt":
-        pytest.skip("Windows starts a new process instead")
-    service._reexec()
-    assert seen == [(sys.executable, [sys.executable, "-P", "-c", "boot", "/src", "8765", "/state"])]
+        pytest.skip("Windows starts a new process instead: the real restart below")
+    service._reexec(41234)
+    assert seen == [(sys.executable, [sys.executable, "-P", "-c", "boot", "/src", "0", "/state"])]
+    assert os.environ.pop(service.RESTART_PORT_ENV) == "41234", "on the port it had, not the 0 it was asked for"
+
+
+@pytest.fixture
+def detached(state):
+    """A real service, started the way `serve` starts one; stopped after."""
+    yield
+    running = client.find()
+    if running:
+        try:
+            client.stop(running)
+        except Exception:
+            pass
+
+
+def _answering(port, other_than, wait=60.0):
+    """The service on `port` once it is another instance than `other_than`."""
+    deadline = time.monotonic() + wait
+    while time.monotonic() < deadline:
+        try:
+            h = client.health(port, timeout=1.0)
+            if h and h.get("instance") != other_than:
+                return h
+        except client.Other:
+            pass
+        time.sleep(0.1)
+    raise AssertionError(f"no new service on port {port} within {wait:.0f} s")
+
+
+def test_a_running_service_restarts_through_the_control_api(detached, repo, monkeypatch):
+    """The real thing, on every system: a detached service (asked for any port),
+    POST /api/restart, and the same port answers as a new instance that still
+    knows its projects and writes to the same log."""
+    monkeypatch.setenv(client.PORT_ENV, "0")
+    running, _ = client.ensure(None)
+    port, before = running.port, running.health
+    assert client.call(port, "POST", "/api/repos", {"path": str(repo), "planning": str(repo / "planning"),
+                                                     "name": "demo"}, auth=True)[0] == 200
+    status, body = client.call(port, "POST", "/api/restart", {}, auth=True)
+    assert status == 202 and body["restarting"] is True
+    after = _answering(port, before["instance"])
+    info = client.service_info()
+    assert info["port"] == port and info["instance"] == after["instance"], "service.json names the new instance"
+    if os.name != "nt":
+        assert after["pid"] == before["pid"], "POSIX: the same process, exec'd again"
+    assert [r["slug"] for r in client.call(port, "GET", "/api/repos")[1]["repos"]] == ["demo"]
+    log = (client.state_dir() / "service.log").read_text(encoding="utf-8", errors="replace")
+    assert "restarting" in log and log.count("serving on") >= 2, log[-2000:]
+    # And once more: a restarted service restarts too.
+    status, _ = client.call(port, "POST", "/api/restart", {}, auth=True)
+    assert status == 202
+    _answering(port, after["instance"])
+
+
+@pytest.mark.skipif(os.environ.get("WATERRISE_INSTALL_TEST") != "1",
+                    reason="two real venv installs; CI sets WATERRISE_INSTALL_TEST=1")
+def test_an_update_through_a_running_installed_service(tmp_path, fake_home, monkeypatch):
+    """The real update: waterrise installed from a clone of this checkout, its
+    service started by the installed command, and POST /api/update pulls the
+    upstream's newer version, installs it and restarts into it, on the same port."""
+    home = tmp_path / "home"
+    fake_home(home)
+    # fake_home pointed HOME, USERPROFILE, LOCALAPPDATA and APPDATA there already.
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("XDG_", "WATERRISE_"))}
+    env["WATERRISE_PORT"] = "0"
+    # The update's own install runs `install --yes`, which refreshes the
+    # extension in a VS Code that has it: its `code` is one that has none.
+    stub = tmp_path / "stub"
+    stub.mkdir()
+    if os.name == "nt":
+        (stub / "code.cmd").write_text("@echo off\r\n", encoding="utf-8")
+    else:
+        (stub / "code").write_text("#!/bin/sh\n", encoding="utf-8")
+        (stub / "code").chmod(0o755)
+    env["PATH"] = os.pathsep.join([str(stub), env.get("PATH", "")])
+    up, src = tmp_path / "upstream", tmp_path / "src"
+    git(tmp_path, "clone", "-q", "--no-local", str(REPO), str(up))
+    git(up, "checkout", "-q", "-B", "dev")
+    git(tmp_path, "clone", "-q", str(up), str(src))
+    newer = "9999.1.1"
+    init = up / "waterrise" / "__init__.py"
+    init.write_text(init.read_text(encoding="utf-8").replace(f'"{__version__}"', f'"{newer}"'), encoding="utf-8")
+    git(up, "commit", "-qam", "newer")
+
+    subprocess.run([sys.executable, "-m", "waterrise", "install", "--no-path", "--no-vscode"],
+                   cwd=src, env=env, check=True, timeout=600)
+    exe = install.launcher()
+    subprocess.run([str(exe), "service", "start"], cwd=home, env=env, check=True, timeout=120)
+    try:
+        running = client.find()
+        assert running and running.version.startswith(__version__)
+        port, before = running.port, running.health["instance"]
+        status, st = client.call(port, "GET", "/api/update?fetch=1")
+        assert status == 200 and st["source"] == str(src) and st["behind"] == 1 and st["upstream_version"] == newer
+        status, record = client.call(port, "POST", "/api/update", {}, auth=True)
+        assert status == 202 and record["state"] == "running"
+        after = _answering(port, before, wait=600.0)
+        assert after["version"].startswith(newer), "the restarted service runs the new code"
+        last = client.call(port, "GET", "/api/update")[1]["last"]
+        assert last["state"] == "done" and [s["name"] for s in last["steps"]] == ["pull", "install"], last
+        out = subprocess.run([str(exe), "--version"], capture_output=True, text=True, env=env, cwd=home, encoding="utf-8")
+        assert out.stdout.strip() == f"waterrise {newer}"
+    finally:
+        running = client.find()
+        if running:
+            client.stop(running)
+        if os.name == "nt":
+            # The update's install put the launcher on the user's PATH, which is
+            # the registry's, not the fake home's.
+            windows.remove_from_user_path(install.launcher().parent)
 
 
 def test_an_install_for_an_update_leaves_the_restart_to_the_service(monkeypatch):
@@ -263,6 +378,6 @@ def test_the_extension_against_a_running_service(server, state, repo, monkeypatc
     (plans / "todo").mkdir(exist_ok=True)
     (plans / "draft" / "a.toml").rename(plans / "todo" / "a.toml")
     env = {**os.environ, "WATERRISE_TEST_PORT": str(server), "WATERRISE_STATE_DIR": str(state)}
-    r = subprocess.run([NODE, "--test", "--test-timeout=60000", str(EXT / "test" / "extension.test.js")], capture_output=True, text=True,
+    r = subprocess.run([NODE, "--test", "--test-reporter=tap", "--test-timeout=60000", str(EXT / "test" / "extension.test.js")], capture_output=True, text=True,
                        encoding="utf-8", env=env, timeout=120)
     assert r.returncode == 0 and "# pass 1" in r.stdout, r.stdout + r.stderr

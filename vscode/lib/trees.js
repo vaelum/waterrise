@@ -1,6 +1,7 @@
-// The two views: "Waiting on you" and "Projects". Nodes are plain objects
-// ({type, slug, id, local, …}); the commands get the same objects from a
-// row's menu, so every action takes one.
+// The two views. "Projects": each project (this window's first), and under it
+// the plans in progress and to do; a click opens waterrise's own page for it in
+// a tab, where plans are read and answered. "Service": a flat list of what the
+// service is and what can be done to it.
 'use strict';
 
 const vscode = require('vscode');
@@ -11,10 +12,62 @@ const { TreeItem, TreeItemCollapsibleState: Fold, ThemeIcon, ThemeColor, Markdow
 function icon(name, color) { return new ThemeIcon(name, color ? new ThemeColor(color) : undefined); }
 
 class Tree {
-  /** @param {import('./store').Store} store  @param {'waiting'|'projects'} which */
-  constructor(store, which) {
+  /** @param {import('./store').Store} store */
+  constructor(store) {
     this.store = store;
-    this.which = which;
+    this.emitter = new vscode.EventEmitter();
+    this.onDidChangeTreeData = this.emitter.event;
+  }
+
+  refresh() { this.emitter.fire(undefined); }
+
+  /** The projects the view shows: only this window's when filtered. */
+  repos() {
+    const folders = this.store.workspacePaths();
+    const repos = this.store.onlyHere ? m.hereOnly(this.store.repos, folders) : this.store.repos;
+    return m.sortRepos(repos, folders);
+  }
+
+  getChildren(node) {
+    if (!this.store.up) return [];
+    if (!node) return this.repos().map(repo => ({ type: 'repo', slug: repo.slug, repo }));
+    if (node.type === 'repo' && !node.repo.missing) {
+      return m.activeItems(node.repo).map(it => ({ type: 'item', slug: node.slug, id: it.id, it, repo: node.repo }));
+    }
+    return [];
+  }
+
+  getTreeItem(node) {
+    if (node.type === 'repo') {
+      const r = node.repo, waiting = m.waitingCount([r]);
+      const active = r.missing ? 0 : m.activeItems(r).length;
+      const t = new TreeItem(r.name || r.slug, active ? Fold.Collapsed : Fold.None);
+      t.description = r.missing ? 'missing' : [r.branch, waiting ? `${waiting} for you` : ''].filter(Boolean).join(' · ');
+      t.iconPath = icon(r.missing ? 'warning' : 'repo', waiting ? 'charts.yellow' : undefined);
+      t.tooltip = `${r.name || r.slug}\n${r.path}\nClick: its page`;
+      t.contextValue = 'repo';
+      t.command = r.missing ? undefined : { command: 'waterrise.open', title: 'Open', arguments: [node] };
+      t.id = `p:${r.slug}`;
+      return t;
+    }
+    const it = node.it;
+    const t = new TreeItem(it.title || it.file, Fold.None);
+    t.description = m.itemDescription(it);
+    t.iconPath = icon(m.itemIcon(it), it.folder !== 'draft' && (it.for_user || []).length ? 'charts.yellow' : undefined);
+    t.tooltip = new MarkdownString(`**${it.title}** (${it.id}, ${it.kind}, ${it.folder})\n\n${it.summary || ''}`);
+    t.contextValue = 'item';
+    t.command = { command: 'waterrise.open', title: 'Open', arguments: [node] };
+    t.id = `p:${node.slug}:${it.id}`;
+    return t;
+  }
+}
+
+/** The Service view: a flat list of what the service is and what can be done to it. */
+class ServiceTree {
+  /** @param {import('./store').Store} store  @param {() => object} facts  what serviceRows needs, besides the store */
+  constructor(store, facts) {
+    this.store = store;
+    this.facts = facts;
     this.emitter = new vscode.EventEmitter();
     this.onDidChangeTreeData = this.emitter.event;
   }
@@ -22,143 +75,94 @@ class Tree {
   refresh() { this.emitter.fire(undefined); }
 
   getChildren(node) {
+    if (node) return [];
+    return m.serviceRows({ up: this.store.up, version: this.store.version, error: this.store.error, ...this.facts() });
+  }
+
+  getTreeItem(row) {
+    const t = new TreeItem(row.label, Fold.None);
+    t.description = row.description || undefined;
+    t.iconPath = icon(row.icon, row.color);
+    t.tooltip = row.tooltip || row.label;
+    if (row.command) t.command = { command: row.command, title: row.label, arguments: [] };
+    t.contextValue = 'service-' + row.id;
+    t.id = 's:' + row.id;
+    return t;
+  }
+}
+
+/**
+ * The Comments view (amos, 2026-11-29): every thread the user started, by the
+ * item it is on, and under each its messages. Reply, resolve and reopen are
+ * inline on a thread; the page has the rest.
+ */
+class CommentsTree {
+  /** @param {import('./store').Store} store */
+  constructor(store) {
+    this.store = store;
+    this.withResolved = false;
+    this.onlyHere = false;     // only the threads of this window's projects (the view's filter)
+    this.emitter = new vscode.EventEmitter();
+    this.onDidChangeTreeData = this.emitter.event;
+  }
+
+  refresh() { this.emitter.fire(undefined); }
+
+  /** The projects whose threads show: only this window's when filtered, as in Projects. */
+  repos() {
+    return this.onlyHere ? m.hereOnly(this.store.repos, this.store.workspacePaths()) : this.store.repos;
+  }
+
+  getChildren(node) {
     if (!this.store.up) return [];
-    if (this.which === 'waiting') return this.waiting(node);
-    return this.projects(node);
-  }
-
-  waiting(node) {
     if (!node) {
-      const folders = this.store.workspacePaths();
-      const repos = this.store.onlyHere ? m.hereOnly(this.store.repos, folders) : this.store.repos;
-      return m.waitingItems(repos, folders).map(w => ({
-        type: 'waitItem', slug: w.repo.slug, repoName: w.repo.name, id: w.id, title: w.title, entries: w.entries,
-      }));
+      return m.commentGroups(this.repos(), this.store.workspacePaths(), this.withResolved)
+        .map(g => ({ type: 'citem', slug: g.repo.slug, id: g.it.id, it: g.it, repo: g.repo, threads: g.threads }));
     }
-    if (node.type === 'waitItem') {
-      return node.entries.map(e => ({ type: 'entry', slug: node.slug, id: node.id, local: e.local || '', entry: e,
-                                       itemTitle: node.title }));
+    if (node.type === 'citem') {
+      return node.threads.map(t => ({ type: 'thread', slug: node.slug, id: node.id, it: node.it, repo: node.repo, cid: t.id, t }));
     }
-    return [];
-  }
-
-  async projects(node) {
-    const showDone = vscode.workspace.getConfiguration('waterrise').get('showDone', false);
-    if (!node) return m.sortRepos(this.store.repos, this.store.workspacePaths()).map(repo => ({ type: 'repo', slug: repo.slug, repo }));
-    if (node.type === 'repo') {
-      if (node.repo.missing) return [];
-      return m.lanes(node.repo, { showDone }).map(lane => ({ type: 'lane', slug: node.slug, repo: node.repo, lane }));
-    }
-    if (node.type === 'lane') {
-      return node.lane.items.map(it => ({ type: 'item', slug: node.slug, id: it.id, local: '', it }));
-    }
-    if (node.type === 'item') {
-      let view;
-      try { view = await this.store.item(node.slug, node.id); } catch (e) {
-        return [{ type: 'message', text: e.message }];
-      }
-      return m.planRows(view).map(r => r.type === 'decision'
-        ? { type: 'decision', slug: node.slug, id: node.id, local: r.decision.id, decision: r.decision, view }
-        : { type: 'phase', slug: node.slug, id: node.id, local: r.phase.id, phase: r.phase, view });
-    }
-    if (node.type === 'phase') {
-      return (node.phase.step || []).map(step => ({ type: 'step', slug: node.slug, id: node.id, local: step.id, step, view: node.view }));
+    if (node.type === 'thread' && !node.t.resolved) {
+      return m.threadMessages(node.t).map((msg, i) => ({ type: 'msg', key: `${node.slug}:${node.id}:${node.cid}:${i}`, msg }));
     }
     return [];
   }
 
   getTreeItem(node) {
-    switch (node.type) {
-      case 'waitItem': {
-        const t = new TreeItem(node.title, Fold.Expanded);
-        t.description = `${node.repoName} · ${node.id}`;
-        t.iconPath = icon('bell-dot', 'charts.yellow');
-        t.contextValue = 'item openable commentable';
-        t.tooltip = `${node.title}\n${node.repoName} · ${node.id}`;
-        t.id = `w:${node.slug}:${node.id}`;
-        return t;
-      }
-      case 'entry': {
-        const e = node.entry, w = m.WHAT[e.what] || { verb: e.what, icon: 'circle' };
-        const t = new TreeItem(e.text || w.verb, Fold.None);
-        t.description = [w.verb, e.local].filter(Boolean).join(' · ');
-        t.iconPath = icon(w.icon, e.what === 'disapproved' ? 'errorForeground' : undefined);
-        t.contextValue = m.entryContext(e);
-        t.tooltip = `${w.verb}: ${e.text}\n${node.itemTitle}`;
-        t.command = { command: 'waterrise.act', title: 'Answer', arguments: [node] };
-        t.id = `w:${node.slug}:${node.id}:${e.what}:${e.local}`;
-        return t;
-      }
-      case 'repo': {
-        const r = node.repo;
-        const waiting = m.waitingCount([r]);
-        const t = new TreeItem(r.name || r.slug, r.missing ? Fold.None : Fold.Collapsed);
-        t.description = r.missing ? 'missing' : [r.branch, waiting ? `${waiting} for you` : ''].filter(Boolean).join(' · ');
-        t.iconPath = icon(r.missing ? 'warning' : 'repo');
-        t.tooltip = r.path;
-        t.contextValue = 'repo';
-        t.id = `p:${r.slug}`;
-        return t;
-      }
-      case 'lane': {
-        const open = node.lane.folder === 'in-progress' || node.lane.folder === 'todo';
-        const t = new TreeItem(node.lane.title, open ? Fold.Expanded : Fold.Collapsed);
-        t.description = String(node.lane.items.length);
-        t.contextValue = 'lane';
-        t.id = `p:${node.slug}:${node.lane.folder}`;
-        return t;
-      }
-      case 'item': {
-        const it = node.it;
-        const expandable = it.kind === 'plan' && !it.broken;
-        const t = new TreeItem(it.title || it.file, expandable ? Fold.Collapsed : Fold.None);
-        t.description = m.itemDescription(it);
-        t.iconPath = icon(m.itemIcon(it), (it.for_user || []).length ? 'charts.yellow' : undefined);
-        t.tooltip = new MarkdownString(`**${it.title}** (${it.id}, ${it.kind}, ${it.folder})\n\n${it.summary || ''}`);
-        t.contextValue = m.itemContext(it);
-        t.command = expandable ? undefined : { command: 'waterrise.open', title: 'Open', arguments: [node] };
-        t.id = `p:${node.slug}:${it.id}`;
-        return t;
-      }
-      case 'decision': {
-        const d = node.decision;
-        const a = ((node.view.answers || {}).decisions || {})[d.id];
-        const t = new TreeItem(d.question || d.id, Fold.None);
-        t.description = `${d.id} · ${a && ((a.selected || []).length || (a.text || '').trim()) ? 'answered' : 'open'}`;
-        t.iconPath = icon('question', 'charts.yellow');
-        t.contextValue = 'decision waiting openable commentable';
-        t.command = { command: 'waterrise.act', title: 'Answer', arguments: [{ ...node, entry: { what: 'decision', local: d.id } }] };
-        t.id = `p:${node.slug}:${node.id}:d:${d.id}`;
-        return t;
-      }
-      case 'phase': {
-        const ph = node.phase, s = ph.step || [];
-        const busy = s.some(x => x.state === 'active') || (s.some(x => !x.state || x.state === 'open') && s.some(x => x.state === 'done'));
-        const t = new TreeItem(ph.title || ph.id, busy ? Fold.Expanded : Fold.Collapsed);
-        t.description = m.phaseDescription(ph);
-        t.contextValue = 'phase openable commentable';
-        t.id = `p:${node.slug}:${node.id}:ph:${ph.id}`;
-        return t;
-      }
-      case 'step': {
-        const s = node.step, state = s.state || 'open';
-        const t = new TreeItem(s.title || s.id, Fold.None);
-        t.description = m.stepDescription(s);
-        t.iconPath = icon(m.STEP_ICON[state] || 'circle-large-outline',
-          state === 'done' ? 'testing.iconPassed' : state === 'blocked' ? 'list.warningForeground' : undefined);
-        t.tooltip = new MarkdownString(m.stepTooltip(s));
-        t.contextValue = m.stepContext(node.view, s);
-        t.command = { command: 'waterrise.open', title: 'Open', arguments: [node] };
-        t.id = `p:${node.slug}:${node.id}:s:${s.id}`;
-        return t;
-      }
-      default: {
-        const t = new TreeItem(node.text || '', Fold.None);
-        t.iconPath = icon('info');
-        return t;
-      }
+    if (node.type === 'citem') {
+      const open = node.threads.filter(t => !t.resolved), answered = open.filter(t => t.waits_on === 'user').length;
+      const t = new TreeItem(node.it.title || node.id, Fold.Expanded);
+      t.description = [node.repo.name || node.slug, answered ? `${answered} answered` : '', `${open.length} open`].filter(Boolean).join(' · ');
+      t.iconPath = icon(m.itemIcon({ ...node.it, for_user: [] }), answered ? 'charts.yellow' : undefined);
+      t.tooltip = `${node.it.title} (${node.id})\nClick: its page`;
+      t.contextValue = 'citem';
+      t.command = { command: 'waterrise.open', title: 'Open', arguments: [{ type: 'item', slug: node.slug, id: node.id, it: node.it }] };
+      t.id = `c:${node.slug}:${node.id}`;
+      return t;
     }
+    if (node.type === 'thread') {
+      const th = node.t, state = m.threadState(th);
+      const t = new TreeItem(m.oneLine(th.text), th.resolved ? Fold.None : Fold.Collapsed);
+      t.description = [state, th.target ? `on ${m.oneLine(th.target, 40)}` : '', th.count > 1 ? `${th.count} messages` : ''].filter(Boolean).join(' · ');
+      t.iconPath = th.resolved ? icon('pass', 'testing.iconPassed')
+        : th.waits_on === 'user' ? icon('comment-unresolved', 'charts.yellow') : icon('comment-draft');
+      const md = new MarkdownString();
+      for (const msg of m.threadMessages(th)) md.appendMarkdown(`**${msg.by === 'agent' ? 'agent' : 'you'}**${msg.done ? ' (done)' : ''}: ${msg.text}\n\n`);
+      if (th.resolved) md.appendMarkdown('_resolved_');
+      t.tooltip = md;
+      t.contextValue = th.resolved ? 'thread-resolved' : 'thread-open';
+      t.id = `c:${node.slug}:${node.id}:${node.cid}`;
+      return t;
+    }
+    const msg = node.msg;
+    const t = new TreeItem(`${msg.by === 'agent' ? 'agent' : 'you'}: ${m.oneLine(msg.text, 120)}`, Fold.None);
+    t.iconPath = msg.done ? icon('check', 'testing.iconPassed') : icon(msg.by === 'agent' ? 'hubot' : 'account');
+    t.tooltip = new MarkdownString(String(msg.text || ''));
+    t.description = msg.at ? String(msg.at).replace('T', ' ').replace(/:\d\dZ?$/, '') : '';
+    t.contextValue = 'msg';
+    t.id = `c:${node.key}`;
+    return t;
   }
 }
 
-module.exports = { Tree };
+module.exports = { Tree, ServiceTree, CommentsTree };

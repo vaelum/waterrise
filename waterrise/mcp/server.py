@@ -96,10 +96,10 @@ Protocols stay in the main checkout whatever you do.
 3. If it says WORK, do all of it, in this order:
    - answers: act on each answered decision, then record `resolved`, `outcome`, `resolved_on`;
    - disapprovals: drop the step with the user's note as `reason`, or rewrite it (which asks again);
-   - comments: change the plan as asked (or answer in the item), then `waterrise resolve` each. \
-A comment on the whole plan is a message in the chat beside it: answer every one in the chat \
-with `waterrise reply <id> <c…> TEXT` (what you will do, or a question back), make the change, \
-and `waterrise resolve` it with a note that says what changed;
+   - comments: each is a thread, and yours while the user had the last word in it. Answer in it \
+with `waterrise reply <id> <c…> TEXT` (what you will do, or a question back), change the plan as asked, \
+and `waterrise resolve <id> <c…> --note` with what changed. Only the user closes a thread; \
+if they write again, it is yours again. A comment on the whole plan is a message in the chat beside it;
    - ticked user steps: set them `done`;
    - ready steps: `state = "active"`, do the work, commit, `state = "done"` with `commit`, \
 a `[[log]]` entry, `updated`, `waterrise check`. Keep the step's protocol as you go: \

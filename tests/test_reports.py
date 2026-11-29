@@ -158,7 +158,9 @@ def test_the_document_is_served_sandboxed_with_nothing_remote(proj, served):
     assert status == 200 and body.lstrip().lower().startswith(b"<!doctype html")
     csp = headers["Content-Security-Policy"]
     assert csp.startswith("sandbox allow-scripts;") and "allow-same-origin" not in csp
-    assert "default-src 'none'" in csp and "frame-ancestors 'self'" in csp and "connect-src" not in csp
+    assert "default-src 'none'" in csp and "connect-src" not in csp
+    # Every frame above it counts: in VS Code the page is in a webview, so it is an ancestor too.
+    assert "frame-ancestors 'self' vscode-webview: vscode-file:" in csp
     assert headers["Referrer-Policy"] == "no-referrer"
     # Not an item that is a report, or a report without its document: 404.
     assert req(served, "GET", "/r/demo/p-4k7x2m/report.html")[0] == 404
@@ -254,3 +256,57 @@ def test_a_plan_page_is_not_cached_past_a_new_or_changed_report(proj, served):
     assert etag() != after_new
     status, plan, _ = req(served, "GET", "/api/r/demo/item/p-4k7x2m")
     assert [r["title"] for r in plan["reports"]] == ["NAS, again"]
+
+
+def test_the_document_carries_the_element_picker_at_its_end(proj, served):
+    from tests.test_planning_service import req
+
+    toml, doc, rid = new_report(proj)
+    status, body, _ = req(served, "GET", f"/r/demo/{rid}/report.html")
+    original = doc.read_bytes()
+    assert status == 200 and body.startswith(original)
+    tail = body[len(original):]
+    assert tail.lstrip().startswith(b"<script>") and tail.rstrip().endswith(b"</script>")
+    assert b"postMessage" in tail and tail.count(b"</script>") == 1
+
+
+def test_a_comment_on_an_element_of_a_report(proj, served, capsys):
+    from tests.test_planning_service import req
+
+    toml, doc, rid = new_report(proj)
+    anchor = {"selector": "body > h2:nth-of-type(2)", "text": "  Read   throughput  ", "tag": "h2"}
+    status, out, _ = req(served, "POST", f"/api/r/demo/comment/{rid}", {"on": "", "text": "a bar chart here", "anchor": anchor})
+    assert status == 200
+    ans = json.loads((proj / "planning" / "answers" / f"{rid}.json").read_text(encoding="utf-8"))
+    assert ans["comments"][0]["anchor"] == {"selector": "body > h2:nth-of-type(2)", "text": "Read throughput", "tag": "h2"}
+    # A whole-report comment has no anchor.
+    assert req(served, "POST", f"/api/r/demo/comment/{rid}", {"on": "", "text": "and a summary"})[0] == 200
+    ans = json.loads((proj / "planning" / "answers" / f"{rid}.json").read_text(encoding="utf-8"))
+    assert "anchor" not in ans["comments"][1]
+    # The agent is told which element.
+    capsys.readouterr()
+    assert run(proj, "list", "comments") == 0
+    text = capsys.readouterr().out
+    assert '<h2> "Read throughput" (body > h2:nth-of-type(2)): a bar chart here' in text
+    assert "on the item: and a summary" in text
+
+
+@pytest.mark.parametrize("anchor, why", [
+    ({"text": "x", "tag": "p"}, "selector is empty"),
+    ({"selector": ["p"], "tag": "p"}, "must be text"),
+    ("body > p", "must be {selector, text, tag}"),
+])
+def test_a_bad_anchor_is_refused(proj, served, anchor, why):
+    from tests.test_planning_service import req
+
+    toml, doc, rid = new_report(proj)
+    status, out, _ = req(served, "POST", f"/api/r/demo/comment/{rid}", {"on": "", "text": "t", "anchor": anchor})
+    assert status == 400 and why in out["error"]
+
+
+def test_only_a_report_has_elements_to_comment_on(proj, served):
+    from tests.test_planning_service import req
+
+    status, out, _ = req(served, "POST", "/api/r/demo/comment/p-4k7x2m",
+                         {"on": "", "text": "t", "anchor": {"selector": "p", "text": "", "tag": "p"}})
+    assert status == 400 and "only a comment on a report" in out["error"]

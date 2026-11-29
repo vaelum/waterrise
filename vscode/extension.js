@@ -1,13 +1,15 @@
-// waterrise in VS Code: what waits on you, and the projects' plans, answered
-// through the local waterrise service (its JSON API and event stream, the same
-// the pages use). Update and restart go through the service's control API.
+// waterrise in VS Code: quick ways into waterrise's own pages (this folder's
+// project, any plan, the overview) in an editor tab; in the Comments view, the
+// user's comment threads, answered and resolved from there; and, in the Service view,
+// what the pages cannot do: update waterrise, start and restart the service,
+// show its log, add a workspace. Plans are read and answered in the pages.
 'use strict';
 
 const vscode = require('vscode');
 const { Service } = require('./lib/service');
 const { Store } = require('./lib/store');
-const { Tree } = require('./lib/trees');
-const { Actions } = require('./lib/actions');
+const { Tree, ServiceTree, CommentsTree } = require('./lib/trees');
+const { Opener } = require('./lib/open');
 const { Control } = require('./lib/control');
 const panel = require('./lib/panel');
 const m = require('./lib/model');
@@ -22,46 +24,64 @@ function activate(context) {
   const service = new Service(options());
   const store = new Store(service);
   const out = vscode.window.createOutputChannel('waterrise');
-  const actions = new Actions(service, store);
   const control = new Control(service, store, out, pkg.waterriseVersion || null);
+  const opener = new Opener(service, store, control);
 
-  const waiting = new Tree(store, 'waiting');
-  const projects = new Tree(store, 'projects');
-  const waitingView = vscode.window.createTreeView('waterrise.waiting', { treeDataProvider: waiting, showCollapseAll: true });
-  const projectsView = vscode.window.createTreeView('waterrise.projects', { treeDataProvider: projects, showCollapseAll: true });
+  const projects = new Tree(store);
+  const view = vscode.window.createTreeView('waterrise.projects', { treeDataProvider: projects, showCollapseAll: true });
+  const admin = new ServiceTree(store, () => ({
+    base: service.base(), ownVersion: pkg.waterriseVersion || null,
+    unregistered: store.up ? control.unregistered().map(f => f.name) : [],
+  }));
+  const adminView = vscode.window.createTreeView('waterrise.service', { treeDataProvider: admin });
+  const threads = new CommentsTree(store);
+  const commentsView = vscode.window.createTreeView('waterrise.comments', { treeDataProvider: threads, showCollapseAll: true });
+  // Its own filter, like Projects', kept per workspace.
+  threads.onlyHere = !!(context.workspaceState && context.workspaceState.get('waterrise.commentsOnlyHere', false));
 
   const bar = vscode.window.createStatusBarItem('waterrise.status', vscode.StatusBarAlignment.Left, 50);
   bar.name = 'waterrise';
-  bar.command = 'waterrise.menu';
 
-  // The Waiting view's filter, kept per workspace.
+  // The view's filter, kept per workspace.
   store.onlyHere = !!(context.workspaceState && context.workspaceState.get('waterrise.onlyHere', false));
 
   let offered = false;
   function draw() {
     vscode.commands.executeCommand('setContext', 'waterrise.state', store.up ? 'up' : 'down');
     vscode.commands.executeCommand('setContext', 'waterrise.onlyHere', store.onlyHere);
-    const all = store.up ? m.waitingCount(store.repos) : 0;
-    const n = store.up && store.onlyHere ? m.waitingCount(m.hereOnly(store.repos, store.workspacePaths())) : all;
-    const elsewhere = all - n;
-    waitingView.badge = n ? { value: n, tooltip: `${n} waiting on you` + (store.onlyHere ? ' here' : '') } : undefined;
-    waitingView.description = store.onlyHere ? 'this folder' : undefined;
-    waitingView.message = store.up && store.onlyHere && !n
-      ? `Nothing waits on you in this folder${elsewhere ? ` (${elsewhere} elsewhere)` : ''}.` : undefined;
+    const folders = store.workspacePaths();
+    const here = store.up ? m.hereOnly(store.repos, folders) : [];
+    // The count is this window's projects' when it has any, else every project's.
+    const counted = here.length ? here : store.up ? store.repos : [];
+    const n = m.waitingCount(counted);
+    const shown = store.onlyHere ? here : store.repos;
+    const inView = store.up ? m.waitingCount(shown) : 0;
+    view.badge = inView ? { value: inView, tooltip: `${inView} waiting on you` } : undefined;
+    view.description = store.onlyHere ? 'this folder' : undefined;
+    view.message = store.up && store.onlyHere && !here.length ? 'No project of this folder plans with waterrise.' : undefined;
     if (store.up) {
       bar.text = n ? `$(checklist) ${n}` : '$(checklist)';
       bar.tooltip = `waterrise ${m.bareVersion(store.version)} on ${service.base()}\n` +
-        (n ? `${n} waiting on you` : 'Nothing waits on you') +
-        (store.onlyHere ? ` in this folder${elsewhere ? `, ${elsewhere} elsewhere` : ''}` : '') + '\nClick: the service';
+        (n ? `${n} waiting on you` : 'Nothing waits on you') + (here.length ? ' in this folder' : '') +
+        `\nClick: ${here.length === 1 ? `${here[0].name || here[0].slug}'s page` : here.length ? 'this folder\'s projects' : 'the overview'}`;
       bar.backgroundColor = undefined;
+      bar.command = 'waterrise.openHere';
     } else {
       bar.text = '$(warning) waterrise';
       bar.tooltip = `The waterrise service does not answer${store.error ? ': ' + store.error : ''}\nClick: start it`;
       bar.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
+      bar.command = 'waterrise.start';
     }
     bar.show();
-    waiting.refresh();
+    const answered = store.up ? m.answeredCount(threads.repos()) : 0;
+    commentsView.badge = answered ? { value: answered, tooltip: `${answered} answered by the agent` } : undefined;
+    commentsView.description = [threads.onlyHere ? 'this folder' : '', threads.withResolved ? 'with resolved' : ''].filter(Boolean).join(' · ') || undefined;
+    commentsView.message = store.up && threads.onlyHere && !here.length ? 'No project of this folder plans with waterrise.' : undefined;
+    vscode.commands.executeCommand('setContext', 'waterrise.withResolved', threads.withResolved);
+    vscode.commands.executeCommand('setContext', 'waterrise.commentsOnlyHere', threads.onlyHere);
+    threads.refresh();
     projects.refresh();
+    admin.refresh();
     if (store.up && !offered) {
       offered = true;
       control.offerWorkspace(context.globalState);
@@ -76,29 +96,69 @@ function activate(context) {
     if (context.workspaceState) context.workspaceState.update('waterrise.onlyHere', on);
     draw();
   };
-  cmd('waterrise.waitingHere', () => onlyHere(true));
-  cmd('waterrise.waitingAll', () => onlyHere(false));
-  cmd('waterrise.refresh', () => { store.items.clear(); return store.reload(); });
+  cmd('waterrise.onlyHere', () => onlyHere(true));
+  cmd('waterrise.showAll', () => onlyHere(false));
+  cmd('waterrise.refresh', () => store.reload());
+  cmd('waterrise.openHere', () => opener.openHere());
+  cmd('waterrise.openPlan', () => opener.openPlan());
+  cmd('waterrise.openIndex', () => opener.openIndex());
+  cmd('waterrise.open', node => opener.open(node));
+  cmd('waterrise.openInBrowser', node => opener.openInBrowser(node));
+  cmd('waterrise.openFile', node => opener.openFile(node));
+  // "Start work plan" in a plan's page (amos, 2026-11-29): a new Claude Code
+  // tab with the work-plan MCP prompt typed in; the user sends it. Claude
+  // Code's own command takes the prompt as its second argument.
+  panel.onMessage(msg => startWorkPlan(msg && msg.slug, msg && msg.id));
+  async function startWorkPlan(slug, id) {
+    if (typeof id !== 'string' || !/^p-[0-9a-z]{6}$/.test(id)) return;
+    const repo = store.repo(slug);
+    const it = repo && (repo.items || []).find(i => i.id === id);
+    if (!it || it.kind !== 'plan') return vscode.window.showErrorMessage(`waterrise: no plan ${id} in ${slug}`);
+    const prompt = `/mcp__work-plan__work_plan ${id}`;
+    const have = await vscode.commands.getCommands(true);
+    if (!have.includes(m.CLAUDE_OPEN)) {
+      await vscode.env.clipboard.writeText(prompt);
+      return vscode.window.showWarningMessage(`Claude Code is not installed in this window. Copied "${prompt}": paste it into Claude Code.`);
+    }
+    try { await vscode.commands.executeCommand(m.CLAUDE_OPEN, undefined, prompt); }
+    catch (e) { vscode.window.showErrorMessage(`Could not open Claude Code: ${e.message}`); }
+  }
+
+  // Comment threads: the user's side of them (amos, 2026-11-29).
+  const thread = async (node, what, fn) => {
+    if (!node || !node.cid) return;
+    try { await fn(); } catch (e) { vscode.window.showErrorMessage(`Could not ${what}: ${e.message}`); return; }
+    await store.reload();
+  };
+  cmd('waterrise.replyComment', node => node && thread(node, 'reply', async () => {
+    const text = await vscode.window.showInputBox({ title: `Reply to ${node.cid}: ${m.oneLine(node.t.text, 60)}`,
+      prompt: node.t.resolved ? 'Replying opens the thread again' : 'The agent answers while it works the plan',
+      placeHolder: 'Your reply', ignoreFocusOut: true });
+    if (!text || !text.trim()) return;
+    await service.replyThread(node.slug, node.id, node.cid, text);
+  }));
+  cmd('waterrise.resolveComment', node => thread(node, 'resolve it', () => service.resolveThread(node.slug, node.id, node.cid, true)));
+  cmd('waterrise.reopenComment', node => thread(node, 'reopen it', () => service.resolveThread(node.slug, node.id, node.cid, false)));
+  cmd('waterrise.openComment', node => opener.openComment(node));
+  const commentsOnlyHere = (on) => {
+    threads.onlyHere = on;
+    if (context.workspaceState) context.workspaceState.update('waterrise.commentsOnlyHere', on);
+    draw();
+  };
+  cmd('waterrise.commentsOnlyHere', () => commentsOnlyHere(true));
+  cmd('waterrise.commentsShowAll', () => commentsOnlyHere(false));
+  cmd('waterrise.showResolved', () => { threads.withResolved = true; draw(); });
+  cmd('waterrise.hideResolved', () => { threads.withResolved = false; draw(); });
   cmd('waterrise.update', () => control.update());
   cmd('waterrise.restart', () => control.restart());
   cmd('waterrise.start', () => control.start());
   cmd('waterrise.showLog', () => control.showLog());
   cmd('waterrise.addWorkspace', () => control.addWorkspace());
-  cmd('waterrise.openIndex', () => panel.open(service, '/', 'waterrise'));
-  cmd('waterrise.act', node => actions.act(node));
-  cmd('waterrise.open', node => actions.open(node));
-  cmd('waterrise.openInBrowser', node => actions.openInBrowser(node));
-  cmd('waterrise.openFile', node => actions.openFile(node));
-  cmd('waterrise.approve', node => actions.approve(node));
-  cmd('waterrise.disapprove', node => actions.disapprove(node));
-  cmd('waterrise.tick', node => actions.tick(node, 'done'));
-  cmd('waterrise.untick', node => actions.tick(node, 'open'));
-  cmd('waterrise.comment', node => actions.comment(node));
-  cmd('waterrise.pause', node => actions.pause(node, true));
-  cmd('waterrise.resume', node => actions.pause(node, false));
   cmd('waterrise.menu', async () => {
     const up = store.up;
     const items = up ? [
+      { id: 'here', label: '$(repo) Open this folder\'s project' },
+      { id: 'plan', label: '$(search) Open a plan…' },
       { id: 'index', label: '$(home) Open the overview', description: service.base() },
       { id: 'browser', label: '$(link-external) Open the overview in the browser' },
       { id: 'update', label: '$(cloud-download) Update waterrise…', description: `${m.bareVersion(store.version)}` },
@@ -111,8 +171,10 @@ function activate(context) {
     ];
     const pick = await vscode.window.showQuickPick(items, { title: up ? `waterrise ${m.bareVersion(store.version)}` : 'waterrise: not running' });
     if (!pick) return;
-    if (pick.id === 'index') return panel.open(service, '/', 'waterrise');
-    if (pick.id === 'browser') return vscode.env.openExternal(await vscode.env.asExternalUri(vscode.Uri.parse(service.base() + '/')));
+    if (pick.id === 'here') return opener.openHere();
+    if (pick.id === 'plan') return opener.openPlan();
+    if (pick.id === 'index') return opener.openIndex();
+    if (pick.id === 'browser') return opener.openInBrowser();
     if (pick.id === 'update') return control.update();
     if (pick.id === 'restart') return control.restart();
     if (pick.id === 'start') return control.start();
@@ -125,10 +187,9 @@ function activate(context) {
       service.opts = options();
       store.reconnect();
     }
-    if (e.affectsConfiguration('waterrise.showDone')) projects.refresh();
   }));
   context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => draw()));
-  context.subscriptions.push(waitingView, projectsView, bar, out, { dispose: () => store.dispose() });
+  context.subscriptions.push(view, adminView, commentsView, bar, out, { dispose: () => store.dispose() });
 
   draw();
   store.start();

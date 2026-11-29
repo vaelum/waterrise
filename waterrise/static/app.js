@@ -11,6 +11,16 @@
   const here = document.getElementById('here');
   const bar = document.getElementById('bar');
   const toastEl = document.getElementById('toast');
+  const workBtn = document.getElementById('work-plan');
+  // In the VS Code extension's tab (vscode/lib/panel.js adds `?in=vscode`):
+  // remembered for this frame, so a link followed inside the tab keeps it.
+  const IN_VSCODE = (() => {
+    const asked = new URLSearchParams(location.search).get('in') === 'vscode';
+    try {
+      if (asked) sessionStorage.setItem('wr-in', 'vscode');
+      return sessionStorage.getItem('wr-in') === 'vscode';
+    } catch (e) { return asked; }
+  })();
   let timer = null;
   let stream = null;
   // The version this page's script was served as: /static/<version>/app.js.
@@ -98,6 +108,16 @@
       ? h('span', { 'aria-current': 'page' }, p.text) : p.href ? h('a', { href: p.href }, p.text) : h('span', {}, p.text))));
     here.replaceChildren(...(item ? [badge(item.kind, 'muted'), badge(item.state, STATE[item.state] || 'muted')] : []));
     here.hidden = !item;
+  }
+
+  // "Start work plan" (amos, 2026-11-29): on a plan's page in VS Code, asks
+  // the extension for a Claude Code tab with the work-plan prompt typed in.
+  function setWorkPlan(slug, v) {
+    workBtn.hidden = !(IN_VSCODE && v && v.kind === 'plan' && v.folder !== 'done');
+    workBtn.onclick = workBtn.hidden ? null : () => {
+      window.parent.postMessage({ wr: 'work-plan', slug, id: v.id }, '*');
+      toast('Opening Claude Code: press Enter there to start');
+    };
   }
 
   function back(href) { return h('a', { class: 'back', href }, 'Back'); }
@@ -454,7 +474,10 @@
       // on the handle it was on.
       const a = document.activeElement;
       const keep = a && a.classList.contains('handle') ? a.closest('.item-card').dataset.id : null;
+      // Each lane scrolls by itself (amos, 2026-11-29); a redraw keeps where.
+      const laneTop = new Map([...main.querySelectorAll('.lane-list')].map(l => [l.dataset.folder, l.scrollTop]));
       main.replaceChildren(...out);
+      for (const l of main.querySelectorAll('.lane-list')) l.scrollTop = laneTop.get(l.dataset.folder) || 0;
       if (keep) { const hd = main.querySelector(`.item-card[data-id="${keep}"] .handle`); if (hd) hd.focus(); }
       filterLanes();
     }
@@ -806,6 +829,8 @@
       document.title = d.title + ' · waterrise';
       const state = v.kind === 'note' || v.kind === 'report' ? d.state || 'finished' : v.folder;
       setCrumbs([{ text: v.repo.name, href: `/r/${slug}/` }, { text: v.id }], { kind: v.kind, state });
+      setWorkPlan(slug, v);
+      if (v.kind === 'report') return renderReport(v);
       const out = [back(`/r/${slug}/`)];
       out.push(h('h1', {}, d.title));
       if (d.summary) out.push(h('p', { class: 'lede' }, mdi(d.summary)));
@@ -831,17 +856,6 @@
       if (v.kind === 'plan' && (v.worktrees || []).length) out.push(worktreePicker(v));
 
       if (v.kind === 'plan' && v.plan_approval_required) out.push(planApproval(v));
-
-      if (v.kind === 'report') {
-        if (v.about) out.push(h('p', { class: 'kv' }, 'about ', h('a', { href: `/r/${slug}/i/${v.about.id}` }, v.about.title)));
-        else out.push(h('p', { class: 'kv muted' }, 'a report on the project'));
-        // Its own scripts run, with an opaque origin: the frame cannot reach
-        // this page, the service's API or its token (see REPORT_CSP).
-        out.push(h('iframe', { class: 'report', src: v.document, sandbox: 'allow-scripts', title: d.title,
-          referrerpolicy: 'no-referrer' }));
-        out.push(h('p', { class: 'muted small' }, h('a', { href: v.document, target: '_blank', rel: 'noopener' }, 'Open the report on its own'),
-          ' · read-only here; comment below'));
-      }
 
       if (d.why) out.push(h('h2', { class: 'reading' }, 'Why'), md(d.why, 'reading'));
       if (d.subject) out.push(h('h2', { class: 'reading' }, 'Subject'), md(d.subject, 'reading'));
@@ -924,6 +938,144 @@
       if (review.el.open) drawReview();
       if (location.hash && !render.scrolled) { const t = document.getElementById(decodeURIComponent(location.hash.slice(1))); if (t) reveal(t); render.scrolled = true; }
     }
+
+    // A report (amos, 2026-11-29): its document fills the window, nothing
+    // above it but the header. Its comments are in a sheet over the bottom,
+    // opened from the bubble; a comment may be on an element the reader clicks
+    // in the document. The frame's half is static/report-pick.js, which the
+    // service puts at the end of the document; the two talk by postMessage
+    // only, the frame having an opaque origin. The frame is made once: a
+    // re-render (a new comment, the stream) must not reload the report, only
+    // a new version of its document does.
+    const rep = { stage: null, frame: null, src: null, sheet: null, bubble: null, hint: null,
+                  open: false, picking: false, anchor: null, flash: null, showOnReady: null };
+    const REPORT_DRAFT = 'report-comment';
+    function toFrame(msg) { if (rep.frame && rep.frame.contentWindow) rep.frame.contentWindow.postMessage(msg, '*'); }
+    function commentNo(c) { return String(c.id || '').replace(/^c/, ''); }
+    function anchorLabel(a) {
+      const t = a.text || '';
+      return h('span', { class: 'anchor-label' }, h('code', {}, a.tag || 'element'), ' ', t ? '“' + (t.length > 70 ? t.slice(0, 67) + '…' : t) + '”' : '');
+    }
+
+    function renderReport(v) {
+      document.body.dataset.view = 'report';
+      bar.hidden = true;
+      if (!rep.stage || !main.contains(rep.stage)) {
+        rep.frame = h('iframe', { class: 'report-frame', sandbox: 'allow-scripts', referrerpolicy: 'no-referrer' });
+        rep.bubble = h('button', { class: 'report-bubble', 'aria-expanded': 'false', onclick: () => setSheet(!rep.open) });
+        rep.sheet = h('section', { class: 'report-sheet', 'aria-label': 'Comments on this report', hidden: true });
+        rep.hint = h('div', { class: 'report-hint', hidden: true }, h('span', {}, 'Click the element to comment on'),
+          h('span', { class: 'muted' }, ' · Esc cancels'), h('button', { onclick: () => setPicking(false) }, 'Cancel'));
+        rep.stage = h('div', { class: 'report-stage' }, rep.frame, rep.hint, rep.sheet, rep.bubble);
+        main.replaceChildren(rep.stage);
+        rep.src = null;
+        // Opened at a thread (the extension's Comments view): that thread, in the sheet and the report.
+        const at = /^#comment-(c\d+)$/.exec(location.hash);
+        if (at) { rep.open = true; rep.flash = rep.showOnReady = at[1]; }
+      }
+      rep.frame.title = v.data.title;
+      if (rep.src !== v.document) { rep.src = v.document; rep.frame.src = v.document; }
+      drawReport(v);
+    }
+
+    function drawReport(v) {
+      const list = (v.answers || {}).comments || [];
+      const open = list.filter(c => !c.resolved).length;
+      rep.bubble.replaceChildren(h('span', { class: 'glyph', 'aria-hidden': 'true' }, '💬'),
+        ...(open ? [h('span', { class: 'count' }, String(open))] : []));
+      rep.bubble.title = open ? `${open} open comment${open === 1 ? '' : 's'}` : 'Comments';
+      rep.bubble.setAttribute('aria-label', rep.bubble.title);
+      rep.bubble.setAttribute('aria-expanded', String(rep.open));
+      rep.bubble.hidden = rep.picking || rep.open;
+      rep.sheet.hidden = !rep.open || rep.picking;
+      rep.hint.hidden = !rep.picking;
+      drawSheet(v, list);
+      toFrame({ wr: 'marks', marks: list.filter(c => c.anchor && c.anchor.selector).map(c => ({
+        id: c.id, n: commentNo(c), open: !c.resolved,
+        selector: c.anchor.selector, text: c.anchor.text || '', tag: c.anchor.tag || '' })) });
+    }
+
+    function anchorChip(c) {
+      return c.anchor && c.anchor.selector
+        ? h('button', { class: 'link anchor-chip', title: 'Show it in the report', onclick: () => toFrame({ wr: 'show', id: c.id }) }, anchorLabel(c.anchor))
+        : h('span', { class: 'small muted' }, 'the whole report');
+    }
+
+    function drawSheet(v, list) {
+      const top = rep.sheet.querySelector('.sheet-list');
+      const was = top ? top.scrollTop : 0;
+      const openOnes = list.filter(c => !c.resolved), done = list.filter(c => c.resolved);
+      const one = c => threadEl(c, { target: anchorChip, flash: rep.flash });
+      const items = h('div', { class: 'sheet-list' },
+        list.length ? null : h('p', { class: 'muted small' }, 'No comments yet. Pick an element in the report, or comment on the whole of it.'),
+        openOnes.map(one),
+        done.length ? fold(h('details', { class: 'resolved-threads' }, h('summary', { class: 'small muted' }, `Resolved (${done.length})`), done.map(one)), 'report-handled', false) : null);
+      const ta = draftBox(h('textarea', { rows: 2, placeholder: rep.anchor ? 'What about this element?' : 'A comment on the whole report' }), REPORT_DRAFT, '');
+      const send = async () => {
+        if (!ta.value.trim()) return;
+        const body = { on: '', text: ta.value };
+        if (rep.anchor) body.anchor = rep.anchor;
+        try {
+          await api('POST', `${base}/comment/${v.id}`, body);
+          // Out of the box first: a page being typed in is not redrawn.
+          ta.value = ''; drafts.delete(REPORT_DRAFT); rep.anchor = null; ta.blur(); toast('Comment saved'); etag = null; load(true);
+        } catch (e) { toast('Not saved: ' + e.message); }
+      };
+      ta.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); } });
+      const target = rep.anchor
+        ? h('div', { class: 'sheet-target' }, h('span', { class: 'muted small' }, 'on '), anchorLabel(rep.anchor),
+            h('button', { class: 'link small', onclick: () => { rep.anchor = null; drawReport(view); } }, 'whole report instead'))
+        : h('div', { class: 'sheet-target muted small' }, 'on the whole report');
+      rep.sheet.replaceChildren(
+        h('header', { class: 'sheet-head' },
+          h('h2', {}, 'Comments ', h('span', { class: 'h-meta' }, String(openOnes.length) + ' open')),
+          h('button', { class: 'sheet-close', 'aria-label': 'Close the comments', title: 'Close (Esc)', onclick: () => setSheet(false) }, '×')),
+        items,
+        h('div', { class: 'sheet-compose' }, target, ta,
+          h('div', { class: 'row' },
+            h('button', { onclick: () => setPicking(true) }, rep.anchor ? 'Pick another element' : 'Pick an element'),
+            h('span', { class: 'muted small grow' }, 'Ctrl+Enter sends'),
+            h('button', { class: 'primary', onclick: send }, 'Comment'))));
+      const nl = rep.sheet.querySelector('.sheet-list');
+      nl.scrollTop = was;
+      if (rep.flash) {
+        const el = nl.querySelector(`[data-comment="${CSS.escape(rep.flash)}"]`);
+        if (el) { if (el.tagName === 'DETAILS') el.open = true; el.scrollIntoView({ block: 'nearest' }); setTimeout(() => el.classList.remove('flash'), 1600); }
+        rep.flash = null;
+      }
+    }
+
+    function setSheet(on) { rep.open = !!on; if (view) drawReport(view); }
+    function setPicking(on) {
+      rep.picking = !!on;
+      toFrame({ wr: 'pick', on: rep.picking });
+      if (view) drawReport(view);
+      if (rep.picking) rep.frame.focus();
+    }
+
+    window.addEventListener('message', (e) => {
+      if (!rep.frame || e.source !== rep.frame.contentWindow || !e.data || typeof e.data.wr !== 'string') return;
+      const d = e.data;
+      // The report's own scripts can post these too: a pick only fills the
+      // box, nothing is sent until the reader writes and sends it.
+      if (d.wr === 'ready') {
+        if (view) drawReport(view);
+        if (rep.picking) toFrame({ wr: 'pick', on: true });
+        if (rep.showOnReady) { toFrame({ wr: 'show', id: rep.showOnReady }); rep.showOnReady = null; }
+      }
+      else if (d.wr === 'picked' && rep.picking && d.anchor && typeof d.anchor.selector === 'string') {
+        rep.anchor = { selector: d.anchor.selector.slice(0, 600), text: String(d.anchor.text || '').slice(0, 200), tag: String(d.anchor.tag || '').slice(0, 24) };
+        rep.picking = false; rep.open = true; drawReport(view);
+        const ta = rep.sheet.querySelector('textarea'); if (ta) ta.focus();
+      }
+      else if (d.wr === 'pick-off') { rep.picking = false; drawReport(view); }
+      else if (d.wr === 'mark' && typeof d.id === 'string') { rep.flash = d.id; rep.open = true; drawReport(view); }
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || !rep.stage) return;
+      if (rep.picking) setPicking(false);
+      else if (rep.open && !typing()) setSheet(false);
+    });
 
     // What the user has to do, and what is not done yet, in one place at the
     // top: nobody should have to read the whole plan to find their part.
@@ -1070,23 +1222,16 @@
 
     function chatPanel(v) {
       const list = ((v.answers || {}).comments || []).filter(c => !c.on);
-      const log = h('div', { class: 'chat-log' });
-      for (const c of list) {
-        log.append(h('div', { class: 'chat-msg mine' }, h('div', { class: 'chat-meta mono small' }, `${c.id} · ${localTime(c.at)}`), md(c.text)));
-        for (const r of c.replies || []) {
-          log.append(h('div', { class: 'chat-msg agent' }, h('div', { class: 'chat-meta mono small' }, `agent · ${localTime(r.at)}`), md(r.text)));
-        }
-        if (c.resolved) {
-          log.append(h('div', { class: 'chat-msg agent done' }, h('div', { class: 'chat-meta mono small' }, `done · ${localTime(c.resolved.at)}`), md(c.resolved.note || '')));
-        } else if (!(c.replies || []).length) {
-          log.append(h('div', { class: 'chat-wait muted small' }, 'waiting for the agent'));
-        }
-      }
+      const open = list.filter(c => !c.resolved), done = list.filter(c => c.resolved);
+      // Older, resolved threads first, folded; the open ones under them, newest last.
+      const log = h('div', { class: 'chat-log' },
+        done.length ? fold(h('details', { class: 'resolved-threads' }, h('summary', { class: 'small muted' }, `Resolved (${done.length})`), done.map(c => threadEl(c))), 'chat-resolved', false) : null,
+        open.map(c => threadEl(c)));
       const key = 'chat:' + v.id;
       const ta = draftBox(h('textarea', { rows: 2, placeholder: 'Ask the agent to change the plan, or ask it something…' }), key, '');
       const send = async () => {
         if (!ta.value.trim()) return;
-        try { await api('POST', `${base}/comment/${v.id}`, { on: '', text: ta.value }); ta.value = ''; drafts.delete(key); etag = null; load(true); }
+        try { await api('POST', `${base}/comment/${v.id}`, { on: '', text: ta.value }); ta.value = ''; drafts.delete(key); ta.blur(); etag = null; load(true); }
         catch (e) { toast('Not sent: ' + e.message); }
       };
       ta.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); } });
@@ -1542,24 +1687,66 @@
       if (hadFocus) body.focus();
     }
 
+    // A comment is a thread (amos, 2026-11-29): the user's message, then
+    // replies from both sides; only the user resolves one. One drawing for
+    // every place a thread shows: a section, a step, the chat, a report.
+    const replying = new Set();
+    function threadState(c) {
+      if (c.resolved) return ['resolved', 'ok'];
+      const msgs = [c].concat(c.replies || []);
+      return msgs[msgs.length - 1].by === 'agent' ? ['the agent answered', 'open'] : ['waiting for the agent', 'warn'];
+    }
+    async function threadWrite(method, c, body, done) {
+      try { await api(method, `${base}/comment/${view.id}/${c.id}`, body); if (done) done(); etag = null; load(true); }
+      catch (e) { toast('Not saved: ' + e.message); }
+    }
+    function threadEl(c, opts) {
+      opts = opts || {};
+      const [label, tone] = threadState(c);
+      const msgs = [{ by: 'user', text: c.text, at: c.at }].concat(c.replies || []);
+      const log = h('div', { class: 'thread-msgs' }, msgs.map(m => h('div', { class: 'msg ' + (m.by === 'agent' ? 'agent' : 'mine') + (m.done ? ' done' : '') },
+        h('div', { class: 'msg-meta' }, h('strong', {}, m.by === 'agent' ? 'agent' : 'you'), m.done ? ' · done' : '', ' · ', localTime(m.at)),
+        md(m.text))));
+      const key = 'reply:' + c.id;
+      const ta = draftBox(h('textarea', { rows: 2, placeholder: c.resolved ? 'Reply, and open it again' : 'Reply' }), key, '');
+      const send = () => {
+        if (!ta.value.trim()) return;
+        threadWrite('POST', c, { text: ta.value }, () => { ta.value = ''; drafts.delete(key); replying.delete(c.id); ta.blur(); });
+      };
+      ta.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); } });
+      const box = h('div', { class: 'thread-reply', hidden: replying.has(c.id) || drafts.get(key) ? null : true }, ta,
+        h('div', { class: 'thread-actions' }, h('span', { class: 'muted small grow' }, 'Ctrl+Enter sends'),
+          h('button', { onclick: () => { replying.delete(c.id); box.hidden = true; } }, 'Cancel'),
+          h('button', { class: 'primary', onclick: send }, 'Send')));
+      const actions = h('div', { class: 'thread-actions' },
+        h('button', { onclick: () => { replying.add(c.id); box.hidden = false; ta.focus(); } }, 'Reply'),
+        c.resolved
+          ? h('button', { onclick: () => threadWrite('PUT', c, { resolved: false }) }, 'Reopen')
+          : h('button', { class: 'resolve', title: 'Done with it: the thread closes', onclick: () => threadWrite('PUT', c, { resolved: true }) }, '✓ Resolve'));
+      const head = h('div', { class: 'thread-head' }, badge(label, tone),
+        opts.target ? opts.target(c) : (c.on && opts.showOn ? h('code', { class: 'small' }, c.on) : null),
+        h('span', { class: 'mono small muted thread-id' }, c.id));
+      const attrs = { class: 'thread' + (c.resolved ? ' resolved' : '') + (opts.flash === c.id ? ' flash' : ''), 'data-comment': c.id, id: 'comment-' + c.id };
+      if (!c.resolved) return h('div', attrs, head, log, actions, box);
+      // A resolved thread is one line until it is opened.
+      const first = String(c.text || '').replace(/\s+/g, ' ');
+      return fold(h('details', attrs, h('summary', {}, head, h('span', { class: 'thread-gist muted' }, first.length > 90 ? first.slice(0, 87) + '…' : first),
+        h('span', { class: 'small muted' }, ` · ${msgs.length} message${msgs.length === 1 ? '' : 's'}`)), log, actions, box), 'thread:' + c.id, false);
+    }
+
     function comments(on, openBox, alwaysOpen) {
       const list = ((view.answers || {}).comments || []).filter(c => (c.on || '') === on);
       const wrap = h('div', { class: 'comments' });
-      for (const c of list) {
-        wrap.append(h('div', { class: 'comment' + (c.resolved ? ' resolved' : '') },
-          h('span', { class: 'mono small muted' }, `${c.id} · ${c.at}`), ' ', c.text,
-          ...(c.replies || []).map(r => h('div', { class: 'small reply' }, '↳ ', mdi(r.text))),
-          c.resolved ? h('div', { class: 'small' }, '✓ handled: ' + (c.resolved.note || '')) : null));
-      }
+      for (const c of list) wrap.append(threadEl(c));
       const ckey = 'comment:' + on;
       const ta = draftBox(h('textarea', { placeholder: on ? 'Comment on ' + on + ': split it, add a step, an option is missing…' : 'A comment on the whole item' }), ckey, '');
-      const send = h('button', { onclick: async () => {
+      const send = h('button', { class: 'primary', onclick: async () => {
         if (!ta.value.trim()) return;
-        try { await api('POST', `${base}/comment/${view.id}`, { on, text: ta.value }); ta.value = ''; drafts.delete(ckey); toast('Comment saved'); etag = null; load(true); }
+        try { await api('POST', `${base}/comment/${view.id}`, { on, text: ta.value }); ta.value = ''; drafts.delete(ckey); ta.blur(); toast('Comment saved'); etag = null; load(true); }
         catch (e) { toast('Not saved: ' + e.message); }
       } }, 'Comment');
-      const box = h('div', { hidden: alwaysOpen || drafts.get(ckey) ? null : true }, ta, h('div', { class: 'row' }, send));
-      if (!alwaysOpen) wrap.append(h('button', { class: 'link', onclick: () => { box.hidden = !box.hidden; if (!box.hidden) ta.focus(); } }, list.length ? 'reply / comment' : 'comment'));
+      const box = h('div', { class: 'new-thread', hidden: alwaysOpen || drafts.get(ckey) ? null : true }, ta, h('div', { class: 'row' }, send));
+      if (!alwaysOpen) wrap.append(h('button', { class: 'link', onclick: () => { box.hidden = !box.hidden; if (!box.hidden) ta.focus(); } }, list.length ? 'new comment' : 'comment'));
       wrap.append(box);
       return wrap;
     }

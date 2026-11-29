@@ -1,38 +1,28 @@
-// What the views show, worked out from the service's JSON: no vscode here,
-// so the tests run it under plain node.
+// What the view shows, worked out from the service's JSON: no vscode here, so
+// the tests run it under plain node. Answering is the pages' job; this only
+// finds what to open.
 'use strict';
 
-// The lanes in the order a reader looks for work; done last, and only when asked.
-const LANES = [
-  { folder: 'in-progress', title: 'In progress' },
-  { folder: 'todo', title: 'To do' },
-  { folder: 'draft', title: 'Draft' },
-  { folder: 'notes', title: 'Notes' },
-  { folder: 'reports', title: 'Reports' },
-  { folder: 'done', title: 'Done' },
-];
+// Claude Code's command for a new tab: (sessionId, initialPrompt, viewColumn).
+const CLAUDE_OPEN = 'claude-vscode.editor.open';
 
-const WHAT = {
-  decision: { verb: 'Answer', icon: 'question' },
-  approval: { verb: 'Approve or disapprove', icon: 'shield' },
-  'plan-approval': { verb: 'Approve the plan', icon: 'shield' },
-  step: { verb: 'Do', icon: 'person' },
-  disapproved: { verb: 'Disapproved', icon: 'error' },
-};
-
-const STEP_ICON = {
-  done: 'pass-filled', active: 'sync', blocked: 'warning', dropped: 'circle-slash', open: 'circle-large-outline',
-};
+// The lanes a plan is worked in, in the order a reader looks for work.
+const ACTIVE = ['in-progress', 'todo'];
+// Every lane, for the quick pick: done last.
+const ORDER = ['in-progress', 'todo', 'draft', 'notes', 'reports', 'done'];
 
 /** Projects, the workspace's own first, then by name; missing ones last. */
 function sortRepos(repos, folders = []) {
-  const rank = r => (r.missing ? 2 : isHere(r, asFolders(folders)) ? 0 : 1);
+  const rank = r => (r.missing ? 2 : isHere(r, folders) ? 0 : 1);
   return [...(repos || [])].sort((a, b) => rank(a) - rank(b) || String(a.name || a.slug).localeCompare(String(b.name || b.slug)));
 }
 
 function normal(p) { return String(p || '').replace(/[\\/]+$/, '').replace(/\\/g, '/').toLowerCase(); }
 
 function within(child, parent) { return child === parent || child.startsWith(parent + '/'); }
+
+/** Folders as { path, common }; a plain path stands for { path }. */
+function asFolders(folders) { return (folders || []).map(f => (typeof f === 'string' ? { path: f } : f)); }
 
 /**
  * Whether a project is open in this window: a folder is the project, lies in
@@ -48,9 +38,6 @@ function isHere(repo, folders = []) {
   });
 }
 
-/** Folders as { path, common }; a plain path stands for { path }. */
-function asFolders(folders) { return (folders || []).map(f => (typeof f === 'string' ? { path: f } : f)); }
-
 /** Only the projects open in this window. */
 function hereOnly(repos, folders) { return (repos || []).filter(r => isHere(r, folders)); }
 
@@ -60,32 +47,31 @@ function waitingOf(repo) {
   return (repo.waiting || []).filter(w => (w.for_user || []).length && folder.get(w.id) !== 'draft');
 }
 
-/** Every item that waits on the user, with its entries, across projects. */
-function waitingItems(repos, folders = []) {
-  const out = [];
-  for (const repo of sortRepos(repos, folders)) {
-    for (const w of waitingOf(repo)) out.push({ repo, id: w.id, title: w.title, entries: w.for_user });
-  }
-  return out;
-}
-
 function waitingCount(repos) {
   return (repos || []).reduce((n, r) => n + waitingOf(r).reduce((m, w) => m + w.for_user.length, 0), 0);
 }
 
-/** A project's lanes that have items, each with them, in the service's order. */
-function lanes(repo, { showDone = false } = {}) {
-  const items = (repo.items || []).filter(i => !i.broken || i.folder);
-  return LANES.filter(l => showDone || l.folder !== 'done')
-    .map(l => ({ ...l, items: items.filter(i => i.folder === l.folder) }))
-    .filter(l => l.items.length);
+/** A project's plans being worked on: in progress, then to do, in the service's order. */
+function activeItems(repo) {
+  const items = (repo.items || []).filter(i => i.id && ACTIVE.includes(i.folder));
+  return ACTIVE.flatMap(f => items.filter(i => i.folder === f));
+}
+
+/** Everything worth opening, across projects (this window's first), done last. */
+function allItems(repos, folders = []) {
+  const out = [];
+  for (const repo of sortRepos(repos, folders)) {
+    const items = (repo.items || []).filter(i => i.id);
+    for (const f of ORDER) for (const it of items.filter(i => i.folder === f)) out.push({ repo, it });
+  }
+  return out;
 }
 
 function itemDescription(it) {
   const parts = [it.id];
   const s = it.steps || {};
   if (s.total) parts.push(`${s.done}/${s.total}`);
-  if ((it.for_user || []).length) parts.push(`${it.for_user.length} for you`);
+  if (it.folder !== 'draft' && (it.for_user || []).length) parts.push(`${it.for_user.length} for you`);
   if (it.paused) parts.push('paused');
   return parts.join(' · ');
 }
@@ -93,113 +79,89 @@ function itemDescription(it) {
 function itemIcon(it) {
   if (it.broken) return 'warning';
   if (it.paused) return 'debug-pause';
-  if ((it.for_user || []).length) return 'bell-dot';
+  if (it.folder !== 'draft' && (it.for_user || []).length) return 'bell-dot';
+  if (it.folder === 'in-progress') return 'play-circle';
   return { plan: 'checklist', decision: 'question', note: 'note', report: 'graph', review: 'eye' }[it.kind] || 'file';
 }
 
-function steps(view) {
-  return ((view && view.data && view.data.phase) || []).flatMap(ph => ph.step || []);
-}
+// ---- comment threads (amos, 2026-11-29) ----------------------------------- //
+// Every thread the user started, from the service's `threads` on each item:
+// whole while open, a line each once resolved. Only the user resolves one.
 
-function findStep(view, local) { return steps(view).find(s => s.id === local) || null; }
-
-/** A decision of the item: the item itself for a decision item. */
-function findDecision(view, local) {
-  if (!view) return null;
-  if (view.kind === 'decision') return { ...view.data, id: view.id };
-  return ((view.data && view.data.decision) || []).find(d => d.id === local) || null;
-}
-
-/** The approval the page reads for a gated step, or for the plan (no local). */
-function approvalOf(view, local) {
-  return (local ? (view.approvals || {})[local] : view.plan_approval) || { status: 'none' };
-}
-
-function decisionOpen(dec) { return !(dec.resolved || []).length; }
-
-/** The options of a decision as picks, the recommended and the answered marked. */
-function decisionPicks(dec, answer) {
-  const rec = new Set(Array.isArray(dec.recommend) ? dec.recommend : dec.recommend ? [dec.recommend] : []);
-  const chosen = new Set((answer && answer.selected) || []);
-  return (dec.option || []).map(o => ({
-    id: o.id,
-    label: o.label || o.id,
-    description: [rec.has(o.id) ? 'recommended' : '', chosen.has(o.id) ? 'your answer' : ''].filter(Boolean).join(' · '),
-    detail: o.hint || o.details || o.summary || undefined,
-    picked: chosen.has(o.id),
-  }));
-}
-
-/** What a step's line says beside its title. */
-function stepDescription(step) {
-  const parts = [step.id, step.by];
-  if (step.gate) parts.push('gate');
-  if (step.state && step.state !== 'open') parts.push(step.state);
-  return parts.filter(Boolean).join(' · ');
-}
-
-function stepTooltip(step) {
-  const out = [`**${step.title || step.id}** (${step.id}, ${step.by || '?'}${step.state ? ', ' + step.state : ''})`];
-  if (step.details) out.push(step.details);
-  if (step.done_when) out.push(`*Done when:* ${step.done_when}`);
-  if ((step.needs || []).length) out.push(`*Needs:* ${step.needs.join(', ')}`);
-  if (step.reason) out.push(`*${step.state}:* ${step.reason}`);
-  return out.join('\n\n');
+/** Who a thread waits on now, as a short phrase. */
+function threadState(t) {
+  if (t.resolved) return 'resolved';
+  return t.waits_on === 'user' ? 'answered' : 'waiting for the agent';
 }
 
 /**
- * contextValue words for a tree row: the menus in package.json match them.
- * `answers` is the item's answers, for a user step ticked in the page.
+ * The items with threads, this window's projects first: [{ repo, it, threads }],
+ * each item's threads the open ones first (answered before waiting), then
+ * the resolved ones when `withResolved`.
  */
-function stepContext(view, step) {
-  const words = ['step', 'openable', 'commentable'];
-  const state = step.state || 'open';
-  const finished = state === 'done' || state === 'dropped';
-  if (step.by === 'user' && !finished) {
-    const tick = ((view.answers || {}).steps || {})[step.id];
-    words.push(tick && tick.state === 'done' ? 'untickable' : 'tickable');
+function commentGroups(repos, folders = [], withResolved = false) {
+  const rank = t => (t.resolved ? 2 : t.waits_on === 'user' ? 0 : 1);
+  const out = [];
+  for (const repo of sortRepos(repos, folders)) {
+    if (repo.missing) continue;
+    for (const it of repo.items || []) {
+      const threads = (it.threads || []).filter(t => withResolved || !t.resolved)
+        .sort((a, b) => rank(a) - rank(b) || String(b.at || '').localeCompare(String(a.at || '')));
+      if (threads.length) out.push({ repo, it, threads });
+    }
   }
-  if (step.gate && state !== 'dropped') {
-    const a = approvalOf(view, step.id);
-    if (a.status !== 'stale' && (!finished || a.status === 'none')) words.push('approvable');
+  return out;
+}
+
+/** Threads the agent has answered: they wait on the user. */
+function answeredCount(repos) {
+  return (repos || []).reduce((n, r) => n + (r.items || []).reduce((m, it) =>
+    m + (it.threads || []).filter(t => !t.resolved && t.waits_on === 'user').length, 0), 0);
+}
+
+function oneLine(text, most = 80) {
+  const s = String(text || '').replace(/\s+/g, ' ').trim();
+  return s.length > most ? s.slice(0, most - 1) + '…' : s;
+}
+
+/** A thread's messages: the user's first, then the replies. */
+function threadMessages(t) {
+  return [{ by: 'user', text: t.text, at: t.at }].concat(t.replies || []);
+}
+
+function bareVersion(v) { return String(v || '').split('-')[0]; }
+
+/**
+ * The Service view's rows, in a flat list: what the service is, then what can
+ * be done to it. `unregistered`: names of workspace folders with plans that
+ * waterrise does not know.
+ */
+function serviceRows({ up, version, base, error, ownVersion, unregistered = [] }) {
+  if (!up) {
+    return [
+      { id: 'state', label: 'waterrise is not running', description: error || '', icon: 'error', color: 'errorForeground' },
+      { id: 'start', label: 'Start the service', icon: 'play', command: 'waterrise.start' },
+      { id: 'log', label: 'Show the service\'s log', icon: 'output', command: 'waterrise.showLog' },
+    ];
   }
-  return words.join(' ');
-}
-
-function entryContext(entry) {
-  const words = ['waiting', 'openable', 'commentable'];
-  if (entry.what === 'step') words.push('tickable');
-  if ((entry.what === 'approval' || entry.what === 'plan-approval') && !/changed since/.test(entry.text || '')) words.push('approvable');
-  return words.join(' ');
-}
-
-function itemContext(it) {
-  const words = ['item', 'openable', 'commentable'];
-  if (it.kind === 'plan' && it.folder !== 'done') words.push(it.paused ? 'resumable' : 'pausable');
-  return words.join(' ');
-}
-
-/** A plan's rows under its item: open decisions first, then its phases. */
-function planRows(view) {
-  const rows = [];
-  const decisions = view.kind === 'decision' ? [] : ((view.data && view.data.decision) || []).filter(decisionOpen);
-  for (const d of decisions) rows.push({ type: 'decision', decision: d });
-  for (const ph of (view.data && view.data.phase) || []) rows.push({ type: 'phase', phase: ph });
+  const v = bareVersion(version), own = bareVersion(ownVersion);
+  const rows = [
+    { id: 'state', label: `waterrise ${v}`, description: `running on ${String(base || '').replace(/^https?:\/\//, '')}`,
+      icon: 'pass-filled', color: 'testing.iconPassed', command: 'waterrise.openIndex',
+      tooltip: 'Click: the overview' + (own && own !== v ? `\nThis extension came with ${own}: an install refreshes it` : '') },
+    { id: 'update', label: 'Update waterrise…', description: 'pull, install, restart', icon: 'cloud-download', command: 'waterrise.update' },
+    { id: 'restart', label: 'Restart the service', icon: 'debug-restart', command: 'waterrise.restart' },
+    { id: 'log', label: 'Show the service\'s log', icon: 'output', command: 'waterrise.showLog' },
+  ];
+  if (unregistered.length) {
+    rows.push({ id: 'add', label: 'Add this workspace\'s plans', description: unregistered.join(', '), icon: 'add', command: 'waterrise.addWorkspace' });
+  }
+  rows.push({ id: 'browser', label: 'Open the overview in the browser', icon: 'link-external', command: 'waterrise.openInBrowser' });
   return rows;
 }
 
-function phaseDescription(ph) {
-  const s = ph.step || [];
-  const done = s.filter(x => x.state === 'done' || x.state === 'dropped').length;
-  return `${ph.id} · ${done}/${s.length}`;
-}
-
-/** waterrise's version without the assets' hash: 2026.11.4.dev0-2f99b697 → 2026.11.4.dev0. */
-function bareVersion(v) { return String(v || '').split('-')[0]; }
-
 module.exports = {
-  isHere, hereOnly, waitingOf,
-  LANES, WHAT, STEP_ICON, sortRepos, waitingItems, waitingCount, lanes, itemDescription, itemIcon, steps,
-  findStep, findDecision, approvalOf, decisionOpen, decisionPicks, stepDescription, stepTooltip, stepContext,
-  entryContext, itemContext, planRows, phaseDescription, bareVersion,
+  CLAUDE_OPEN, ACTIVE, sortRepos, isHere, hereOnly, waitingOf, waitingCount, activeItems, allItems,
+  itemDescription, itemIcon, bareVersion, serviceRows,
+  threadState, commentGroups, answeredCount, oneLine, threadMessages,
 };

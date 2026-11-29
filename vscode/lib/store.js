@@ -1,5 +1,5 @@
-// What the views read, kept current from the service's event stream: the
-// projects (GET /api/repos) and the plans opened in Projects (GET item).
+// What the view reads, kept current from the service's event stream: the
+// projects (GET /api/repos).
 'use strict';
 
 const fs = require('fs');
@@ -17,7 +17,6 @@ class Store {
     this.version = null;
     this.instance = null;
     this.error = null;
-    this.items = new Map();   // "slug/id" → Promise of the item's view
     this.emitter = new vscode.EventEmitter();
     this.onDidChange = this.emitter.event;
     this.loading = null;
@@ -25,7 +24,7 @@ class Store {
     this.last = 0;
     this.timer = null;
     this.stream = null;
-    this.onlyHere = false;    // Waiting on you: only this window's projects (the view's filter)
+    this.onlyHere = false;    // Projects: only this window's (the view's filter)
   }
 
   /** This window's folders, each with its git common directory when it is in a repository. */
@@ -44,7 +43,7 @@ class Store {
   dispose() { if (this.stream) this.stream.close(); clearTimeout(this.timer); }
 
   /** The port or state folder changed: start over. */
-  reconnect() { this.items.clear(); if (this.stream) this.stream.reconnect(); this.reload(); }
+  reconnect() { if (this.stream) this.stream.reconnect(); this.reload(); }
 
   heard(name, data) {
     if (name === 'hello') {
@@ -53,9 +52,6 @@ class Store {
     }
     if (name !== 'change') return;
     const slugs = (data && data.slugs) || [];
-    for (const key of [...this.items.keys()]) {
-      if (slugs.includes(key.split('/')[0])) this.items.delete(key);
-    }
     // A protocol that only grew changes nothing these views show.
     if ((data && data.index) || slugs.length) this.schedule();
   }
@@ -93,25 +89,7 @@ class Store {
     const was = this.up;
     this.up = false;
     this.error = why;
-    this.items.clear();
     if (was) this.emitter.fire();
-  }
-
-  /** An item's view, kept until its project changes. */
-  item(slug, id) {
-    const key = `${slug}/${id}`;
-    if (!this.items.has(key)) {
-      const p = this.service.item(slug, id);
-      p.catch(() => this.items.delete(key));
-      this.items.set(key, p);
-    }
-    return this.items.get(key);
-  }
-
-  /** After a write: the item read fresh, and the projects. */
-  async changed(slug, id) {
-    this.items.delete(`${slug}/${id}`);
-    await this.reload();
   }
 
   repo(slug) { return this.repos.find(r => r.slug === slug) || null; }

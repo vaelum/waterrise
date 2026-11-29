@@ -23,7 +23,11 @@ async function until(what, fn, wait = 5000) {
   }
 }
 
-test('the extension answers what waits, through the service', { skip }, async (t) => {
+const lastPanel = () => vscode.shown.filter(s => s.kind === 'panel').at(-1);
+// The page's address, without the `?in=vscode` that tells it where it is.
+const frameOf = (p) => ((p.panel.webview.html.match(/<iframe src="([^"]+)"/) || [])[1] || '').replace('?in=vscode', '');
+
+test('the extension opens waterrise\'s pages, and answers nothing itself', { skip }, async (t) => {
   vscode.settings.port = PORT;
   const ext = require('../extension');
   const subscriptions = [];
@@ -33,100 +37,149 @@ test('the extension answers what waits, through the service', { skip }, async (t
                  globalState: { get: () => true, update() {} },
                  workspaceState: { get: (k, d) => d, update() {} } });
   const service = new Service({ port: PORT });
-  const waiting = vscode.views['waterrise.waiting'].treeDataProvider;
-  const projects = vscode.views['waterrise.projects'].treeDataProvider;
+  const view = vscode.views['waterrise.projects'];
+  const projects = view.treeDataProvider;
+  const base = `http://127.0.0.1:${PORT}`;
 
-  // What waits on the user: the plan's decision, and its gated step.
-  const items = await until('the waiting view', async () => (await waiting.getChildren()).length && waiting.getChildren());
-  assert.equal(items[0].id, 'p-4k7x2m');
-  const entries = await waiting.getChildren(items[0]);
-  const whats = entries.map(e => e.entry.what);
-  assert.deepEqual(whats.sort(), ['approval', 'decision']);
-  assert.equal(vscode.views['waterrise.waiting'].badge.value, entries.length);
+  // Nothing that answers a plan is registered: that is the pages' job. The
+  // user's side of their comment threads is the one exception (below).
+  for (const gone of ['waterrise.act', 'waterrise.approve', 'waterrise.tick', 'waterrise.comment', 'waterrise.pause']) {
+    assert.ok(!vscode.registered.has(gone), `${gone} is not the extension's`);
+  }
 
-  // Only this folder's: none of the window's folders is the project, so nothing.
-  await vscode.commands.executeCommand('waterrise.waitingHere');
-  assert.deepEqual(await waiting.getChildren(), []);
-  assert.match(vscode.views['waterrise.waiting'].message, /Nothing waits on you in this folder \(\d+ elsewhere\)/);
-  const project = (await service.repos()).repos.find(r => r.slug === 'demo').path;
-  vscode.workspace.workspaceFolders = [{ uri: { fsPath: path.join(project, 'planning') } }];
-  assert.equal((await waiting.getChildren()).length, 1, 'a folder inside the project is the project');
-  await vscode.commands.executeCommand('waterrise.waitingAll');
-  vscode.workspace.workspaceFolders = [];
-  assert.equal((await waiting.getChildren()).length, 1);
+  // The project, and under it the plan in todo, with what waits on the user.
+  const repos = await until('the projects', async () => (await projects.getChildren()).length && projects.getChildren());
+  const repo = repos.find(n => n.slug === 'demo');
+  assert.match(projects.getTreeItem(repo).description, /\d+ for you/);
+  assert.equal(view.badge.value, 2, 'the decision and the gated step');
+  const [item] = await projects.getChildren(repo);
+  assert.equal(item.id, 'p-4k7x2m');
+  assert.deepEqual(await projects.getChildren(item), [], 'a plan is read on its page, not in the tree');
 
-  // A decision: the second option, picked from the list.
-  const decision = entries.find(e => e.entry.what === 'decision');
-  assert.equal(waiting.getTreeItem(decision).command.command, 'waterrise.act');
-  vscode.answers.push({ kind: 'quickPick', value: 'mail' });
-  await vscode.commands.executeCommand('waterrise.act', decision);
-  let view = await service.item('demo', 'p-4k7x2m');
-  assert.deepEqual(view.answers.decisions.alerts.selected, ['mail']);
-  const offered = vscode.shown.filter(s => s.kind === 'quickPick').at(-1).items.map(i => i.id);
-  assert.deepEqual(offered, ['ntfy', 'mail', '__own', '__open']);
-
-  // An own answer instead.
-  vscode.answers.push({ kind: 'quickPick', value: '__own' }, { kind: 'inputBox', value: 'Signal, please' });
-  await vscode.commands.executeCommand('waterrise.act', decision);
-  view = await service.item('demo', 'p-4k7x2m');
-  assert.equal(view.answers.decisions.alerts.text, 'Signal, please');
-
-  // The gate, approved with a note, on the hash of the text that was shown.
-  const gateEntry = entries.find(e => e.entry.what === 'approval');
-  vscode.answers.push({ kind: 'quickPick', value: { id: 'note' } }, { kind: 'inputBox', value: 'go ahead' });
-  await vscode.commands.executeCommand('waterrise.act', gateEntry);
-  view = await service.item('demo', 'p-4k7x2m');
-  assert.equal(view.approvals['s1-2'].status, 'approved');
-  assert.equal(view.answers.approvals['s1-2'].note, 'go ahead');
-
-  // Disapproved from the menu, with why; the waiting view follows.
-  vscode.answers.push({ kind: 'inputBox', value: 'not on a Friday' });
-  await vscode.commands.executeCommand('waterrise.disapprove', gateEntry);
-  view = await service.item('demo', 'p-4k7x2m');
-  assert.equal(view.approvals['s1-2'].status, 'disapproved');
-
-  // The plan as a whole, approved from its entry's menu.
-  await vscode.commands.executeCommand('waterrise.approve', { slug: 'demo', id: 'p-4k7x2m', local: '', entry: { what: 'plan-approval' } });
-  view = await service.item('demo', 'p-4k7x2m');
-  assert.equal(view.plan_approval.status, 'approved');
-
-  // Projects: the plan's phase and steps, the gated step approved from its menu.
-  const repo = (await projects.getChildren()).find(n => n.slug === 'demo');
-  const lane = (await projects.getChildren(repo)).find(n => n.lane.folder === 'todo');
-  const item = (await projects.getChildren(lane)).find(n => n.id === 'p-4k7x2m');
-  const rows = await projects.getChildren(item);
-  const phase = rows.find(r => r.type === 'phase');
-  const stepRows = await projects.getChildren(phase);
-  const gate = stepRows.find(s => s.local === 's1-2');
-  assert.match(projects.getTreeItem(gate).contextValue, /\bapprovable\b/);
-  await vscode.commands.executeCommand('waterrise.approve', gate);
-  view = await service.item('demo', 'p-4k7x2m');
-  assert.equal(view.approvals['s1-2'].status, 'approved');
-
-  // The user's own step, ticked; and a comment on it.
-  const mine = stepRows.find(s => s.local === 's1-3');
-  assert.match(projects.getTreeItem(mine).contextValue, /\btickable\b/);
-  await vscode.commands.executeCommand('waterrise.tick', mine);
-  vscode.answers.push({ kind: 'inputBox', value: 'rang twice' });
-  await vscode.commands.executeCommand('waterrise.comment', mine);
-  view = await service.item('demo', 'p-4k7x2m');
-  assert.equal(view.answers.steps['s1-3'].state, 'done');
-  assert.deepEqual(view.answers.comments.map(c => [c.on, c.text]), [['s1-3', 'rang twice']]);
-
-  // A plan's page in a tab: the service's page in a frame.
-  await vscode.commands.executeCommand('waterrise.open', mine);
-  const tab = vscode.shown.filter(s => s.kind === 'panel').at(-1);
-  assert.match(tab.panel.webview.html, new RegExp(`src="http://127\\.0\\.0\\.1:${PORT}/r/demo/i/p-4k7x2m#s1-3"`));
+  // A click opens its page in a tab: the service's own page in a frame.
+  const click = projects.getTreeItem(item).command;
+  await vscode.commands.executeCommand(click.command, ...click.arguments);
+  const tab = lastPanel();
+  assert.equal(frameOf(tab), `${base}/r/demo/i/p-4k7x2m`);
   assert.match(tab.panel.webview.html, new RegExp(`frame-src http://127\\.0\\.0\\.1:${PORT}`));
   // Without it VS Code's sandbox reaches the frame and the page never runs.
   assert.equal(tab.panel.options.enableScripts, true);
-  assert.doesNotMatch(tab.panel.webview.html, /<script/);
+  assert.match(tab.panel.webview.html, /<iframe src="[^"]+\?in=vscode"/, 'the page knows it is in VS Code');
+  // One script: the relay for "Start work plan", allowed by its nonce alone.
+  const nonce = tab.panel.webview.html.match(/script-src 'nonce-([^']+)'/)[1];
+  assert.equal(tab.panel.webview.html.match(/<script/g).length, 1);
+  assert.match(tab.panel.webview.html, new RegExp(`<script nonce="${nonce.replace(/[+/=]/g, '\\$&')}">`));
 
-  // Pause, then continue.
-  await vscode.commands.executeCommand('waterrise.pause', item);
-  assert.ok((await service.item('demo', 'p-4k7x2m')).answers.paused);
-  await vscode.commands.executeCommand('waterrise.resume', item);
-  assert.equal((await service.item('demo', 'p-4k7x2m')).answers.paused, undefined);
+  // "Start work plan": the page's ask opens Claude Code with the prompt typed in.
+  vscode.externalCommands.add('claude-vscode.editor.open');
+  await tab.panel.receive({ wr: 'work-plan', slug: 'demo', id: 'p-4k7x2m' });
+  const ran = vscode.shown.filter(s => s.kind === 'command').at(-1);
+  assert.deepEqual([ran.id, ran.args[1]], ['claude-vscode.editor.open', '/mcp__work-plan__work_plan p-4k7x2m']);
+  // Not a plan, or no Claude Code: nothing opens; without it the prompt is copied.
+  const before = vscode.shown.length;
+  await tab.panel.receive({ wr: 'work-plan', slug: 'demo', id: 'not-an-id' });
+  assert.equal(vscode.shown.length, before);
+  vscode.externalCommands.delete('claude-vscode.editor.open');
+  await tab.panel.receive({ wr: 'work-plan', slug: 'demo', id: 'p-4k7x2m' });
+  assert.equal(vscode.shown.filter(s => s.kind === 'clipboard').at(-1).text, '/mcp__work-plan__work_plan p-4k7x2m');
+
+  // The project's row opens the project's page.
+  const repoClick = projects.getTreeItem(repo).command;
+  await vscode.commands.executeCommand(repoClick.command, ...repoClick.arguments);
+  assert.equal(frameOf(lastPanel()), `${base}/r/demo/`);
+
+  // This folder's project, in one step; outside every project, the overview.
+  const project = (await service.repos()).repos.find(r => r.slug === 'demo').path;
+  vscode.workspace.workspaceFolders = [{ uri: { fsPath: path.join(project, 'planning'), scheme: 'file' }, name: 'planning' }];
+  await vscode.commands.executeCommand('waterrise.openHere');
+  assert.equal(frameOf(lastPanel()), `${base}/r/demo/`);
+  vscode.workspace.workspaceFolders = [{ uri: { fsPath: '/nowhere/at/all', scheme: 'file' }, name: 'x' }];
+  await vscode.commands.executeCommand('waterrise.openHere');
+  assert.equal(frameOf(lastPanel()), `${base}/`);
+
+  // Only this folder's projects: none here, so none in the view.
+  await vscode.commands.executeCommand('waterrise.onlyHere');
+  assert.deepEqual(await projects.getChildren(), []);
+  assert.match(view.message, /No project of this folder/);
+  await vscode.commands.executeCommand('waterrise.showAll');
+  assert.ok((await projects.getChildren()).length);
+  vscode.workspace.workspaceFolders = [];
+
+  // Any plan from the quick pick.
+  vscode.answers.push({ kind: 'quickPick', value: (info) => info.items.find(i => i.node.id === 'p-4k7x2m') });
+  await vscode.commands.executeCommand('waterrise.openPlan');
+  assert.equal(frameOf(lastPanel()), `${base}/r/demo/i/p-4k7x2m`);
+
+  // The plan's file, in the editor: what a page cannot do.
+  await vscode.commands.executeCommand('waterrise.openFile', item);
+  const opened = vscode.shown.filter(s => s.kind === 'document').at(-1);
+  assert.equal(opened.file, path.join(project, 'planning', 'todo', 'a.toml'));
+
+  // The Service view: a flat list of the service's things, each a click.
+  const admin = vscode.views['waterrise.service'].treeDataProvider;
+  const rows = await admin.getChildren();
+  assert.deepEqual(rows.map(r => r.id), ['state', 'update', 'restart', 'log', 'browser']);
+  assert.match(admin.getTreeItem(rows[0]).description, new RegExp(`running on 127\\.0\\.0\\.1:${PORT}`));
+  for (const r of rows) assert.deepEqual(await admin.getChildren(r), [], 'flat: no row has rows under it');
+  const state = admin.getTreeItem(rows[0]).command;
+  await vscode.commands.executeCommand(state.command, ...state.arguments);
+  assert.equal(frameOf(lastPanel()), `${base}/`);
+  const browser = admin.getTreeItem(rows.at(-1)).command;
+  await vscode.commands.executeCommand(browser.command, ...browser.arguments);
+  assert.equal(vscode.shown.filter(s => s.kind === 'external').at(-1).url, `${base}/`);
+
+  // The Comments view: the user's threads, by item, with the messages under each.
+  const comments = vscode.views['waterrise.comments'].treeDataProvider;
+  const store = () => comments.store;
+  const made = await service.json('POST', '/api/r/demo/comment/p-4k7x2m', { on: '', text: 'Split s1-1 in two.' });
+  await store().reload();
+  const [group] = await comments.getChildren();
+  assert.equal(group.id, 'p-4k7x2m');
+  let [th] = await comments.getChildren(group);
+  assert.equal(th.cid, made.id);
+  assert.match(comments.getTreeItem(th).description, /waiting for the agent/);
+  assert.equal(comments.getTreeItem(th).contextValue, 'thread-open');
+  // The agent answers (as `waterrise reply` would write it); the thread waits on the user.
+  const answers = path.join(project, 'planning', 'answers', 'p-4k7x2m.json');
+  const fs = require('fs');
+  const data = JSON.parse(fs.readFileSync(answers, 'utf8'));
+  (data.comments.find(c => c.id === made.id).replies ||= []).push({ by: 'agent', text: 'Will do.', at: '2026-11-29T10:00:00Z' });
+  fs.writeFileSync(answers, JSON.stringify(data));
+  await store().reload();
+  [th] = await comments.getChildren((await comments.getChildren())[0]);
+  assert.match(comments.getTreeItem(th).description, /answered/);
+  assert.equal(vscode.views['waterrise.comments'].badge.value, 1);
+  assert.deepEqual((await comments.getChildren(th)).map(n => comments.getTreeItem(n).label), ['you: Split s1-1 in two.', 'agent: Will do.']);
+  // A reply from the view: the thread is the agent's again.
+  vscode.answers.push({ kind: 'inputBox', value: 'And s1-2 as well.' });
+  await vscode.commands.executeCommand('waterrise.replyComment', th);
+  [th] = await comments.getChildren((await comments.getChildren())[0]);
+  assert.equal(th.t.count, 3);
+  assert.match(comments.getTreeItem(th).description, /waiting for the agent/);
+  // Resolved: gone from the view, back with "show resolved", and reopened from there.
+  await vscode.commands.executeCommand('waterrise.resolveComment', th);
+  assert.deepEqual(await comments.getChildren(), []);
+  await vscode.commands.executeCommand('waterrise.showResolved');
+  [th] = await comments.getChildren((await comments.getChildren())[0]);
+  assert.equal(comments.getTreeItem(th).contextValue, 'thread-resolved');
+  await vscode.commands.executeCommand('waterrise.reopenComment', th);
+  [th] = await comments.getChildren((await comments.getChildren())[0]);
+  assert.equal(comments.getTreeItem(th).contextValue, 'thread-open');
+  await vscode.commands.executeCommand('waterrise.hideResolved');
+  // Only this folder's threads, a filter of the view's own, as in Projects.
+  vscode.workspace.workspaceFolders = [{ uri: { fsPath: '/nowhere/at/all', scheme: 'file' }, name: 'x' }];
+  await vscode.commands.executeCommand('waterrise.commentsOnlyHere');
+  assert.deepEqual(await comments.getChildren(), []);
+  assert.match(vscode.views['waterrise.comments'].message, /No project of this folder/);
+  assert.ok((await projects.getChildren()).length, 'the Projects filter is its own');
+  vscode.workspace.workspaceFolders = [{ uri: { fsPath: project, scheme: 'file' }, name: 'demo' }];
+  await vscode.commands.executeCommand('waterrise.refresh');
+  assert.equal((await comments.getChildren()).length, 1);
+  await vscode.commands.executeCommand('waterrise.commentsShowAll');
+  vscode.workspace.workspaceFolders = [];
+  // Open in its page, at the thread.
+  await vscode.commands.executeCommand('waterrise.openComment', th);
+  assert.equal(frameOf(lastPanel()), `${base}/r/demo/i/p-4k7x2m#comment-${made.id}`);
 
   // The update check reads the service's answer, and says what it found.
   vscode.answers.push({ kind: 'info', value: undefined });
