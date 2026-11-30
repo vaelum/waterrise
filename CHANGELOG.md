@@ -7,6 +7,29 @@ accepts an installed waterrise that is at least the pin, as long as the pin is
 not older than `OLDEST_PIN` (the oldest one it still serves; a release that
 breaks its callers raises it). Keep these sections accurate before tagging.
 
+## [2026.11.6]
+
+### Fixed
+
+- **A free port counts as free on Windows.** Windows does not refuse a
+  connection to a closed local port at once but tries again, so the short
+  health check timed out and a restart after an install said "port 8765 is
+  taken" with nothing listening. A port that can be bound is now free.
+- **The VS Code extension reconnects by itself.** A load of the projects
+  that failed while the event stream stayed open left the views down until a
+  file changed; it is now tried again after 2 s, 4 s, … at most 30 s apart.
+- **Each window keeps its own worktree filter.** The project page's filter
+  was one for all windows (localStorage); now each window, and each browser
+  tab, has its own. A VS Code window opened in a linked worktree (such as
+  `wt/vulkan`) starts on that worktree's plans: the extension passes the
+  window's folders to the page as `?at=`.
+
+### Changed
+
+- **The project list no longer runs git for each project's branch.** The
+  service reads it from the checkout's HEAD file (a linked worktree's through
+  its `.git` file); on Windows `/api/repos` took 1.4–2.2 s, about 0.2 s now.
+
 ## [2026.11.5]
 
 ### Added

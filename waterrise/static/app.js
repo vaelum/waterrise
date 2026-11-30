@@ -388,9 +388,27 @@
     let byId = new Map();
     let drag = null;  // a drag in progress: no redraw under it
     // The lanes' filter, remembered per project: back on the page, the same worktree.
+    // The worktree filter is this window's own (sessionStorage, not
+    // localStorage: one window's choice changed every other's). A window
+    // that has not chosen starts on the linked worktree it is opened in: the
+    // VS Code extension passes its folders as `?at=`.
     const WT_KEY = 'planning-worktree:' + slug;
-    let onlyWorktree = '';
-    try { onlyWorktree = localStorage.getItem(WT_KEY) || ''; } catch (e) { /* private window */ }
+    let onlyWorktree = '', chosen = false;
+    try {
+      const kept = sessionStorage.getItem(WT_KEY);
+      if (kept !== null) { onlyWorktree = kept; chosen = true; }
+    } catch (e) { /* private window */ }
+    const openedAt = new URLSearchParams(location.search).getAll('at').map(normalPath).filter(Boolean);
+    function normalPath(p) { return String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase(); }
+    function keepWorktree(value) {
+      chosen = true;
+      try { sessionStorage.setItem(WT_KEY, value); } catch (e) { /* private window */ }
+    }
+    /** The linked worktree one of the window's folders is in, or ''. */
+    function worktreeHere(trees) {
+      const w = trees.find(t => !t.main && openedAt.some(p => p === normalPath(t.path) || p.startsWith(normalPath(t.path) + '/')));
+      return w ? w.name : '';
+    }
     async function load() {
       let r;
       try { r = await api('GET', `/api/r/${slug}`); say(''); } catch (e) { say(e.message, true); return; }
@@ -416,13 +434,14 @@
         const gone = [...new Set(assigned.filter(i => i.worktree.gone).map(i => i.worktree.name))];
         if (assigned.length || all.some(i => i.home)) {
           const names = trees.map(w => w.name).concat(gone);
+          if (!chosen && openedAt.length) { const at = worktreeHere(trees); if (at) { onlyWorktree = at; keepWorktree(at); } }
           if (!names.includes(onlyWorktree)) onlyWorktree = '';
           out.push(h('div', { class: 'lane-filter' }, picker('Show the plans of one worktree',
             [{ value: '', text: 'Every worktree', n: all.filter(i => LANES.includes(i.folder)).length }]
               .concat(names.map(name => ({ value: name, text: gone.includes(name) ? `${name} (gone)` : name, n: all.filter(i => belongsTo(i, name)).length }))),
             onlyWorktree, value => {
               onlyWorktree = value;
-              try { if (value) localStorage.setItem(WT_KEY, value); else localStorage.removeItem(WT_KEY); } catch (e) { /* private window */ }
+              keepWorktree(value);
               filterLanes();
             })));
         }

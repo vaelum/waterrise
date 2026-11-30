@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import socket
 import subprocess
 import sys
 import time
@@ -134,9 +135,28 @@ def call(port: int, method: str, path: str, body: dict | None = None, *,
         return status, raw.decode(errors="replace")
 
 
+def port_free(port: int) -> bool:
+    """Whether nothing listens on 127.0.0.1:`port`: it can be bound. No
+    SO_REUSEADDR, which on Windows would let the bind take a port in use."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.bind(("127.0.0.1", port))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
 def health(port: int, timeout: float = 0.6) -> dict | None:
     """The service's health on `port`; None if nothing listens. Raises Other
-    when something else answers."""
+    when something else answers.
+
+    A connection that fails without an answer is not proof of another program:
+    Windows does not refuse a connection to a closed local port at once but
+    tries again for about a second, so a short health check times out on a
+    free port, and a restart said "port 8765 is taken" with nothing listening.
+    A port that can be bound is free, whatever the connection said."""
     try:
         status, body = call(port, "GET", "/api/health", timeout=timeout)
     except (ConnectionRefusedError, ConnectionResetError):
@@ -144,8 +164,12 @@ def health(port: int, timeout: float = 0.6) -> dict | None:
     except urllib.error.URLError as e:
         if isinstance(e.reason, (ConnectionRefusedError, ConnectionResetError)):
             return None
+        if port_free(port):
+            return None
         raise Other(str(e.reason)) from None
     except (TimeoutError, OSError) as e:
+        if port_free(port):
+            return None
         raise Other(str(e)) from None
     if status == 200 and isinstance(body, dict) and body.get("service") == SERVICE:
         return body

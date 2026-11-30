@@ -365,7 +365,7 @@ NODE = shutil.which("node")
 
 @pytest.mark.skipif(NODE is None, reason="node is not installed")
 def test_the_extensions_pure_parts():
-    r = subprocess.run([NODE, "--test", *map(str, sorted((EXT / "test").glob("model.test.js")))],
+    r = subprocess.run([NODE, "--test", *(str(EXT / "test" / f) for f in ("model.test.js", "store.test.js"))],
                        capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stdout + r.stderr
 

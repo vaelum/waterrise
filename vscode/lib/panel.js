@@ -16,13 +16,16 @@ let onAsk = null;           // what the page asks of VS Code: (message) => void
  */
 function onMessage(fn) { onAsk = fn; }
 
-/** Open (or show) the page at `path` (/r/<slug>/i/<id>, or / for the overview), at `#anchor`. */
-async function open(service, path, title, anchor) {
+/**
+ * Open (or show) the page at `path` (/r/<slug>/i/<id>, or / for the overview),
+ * at `#anchor`, with `query` (["at=…"]) after its own `in=vscode`.
+ */
+async function open(service, path, title, anchor, query = []) {
   const port = service.port();
   const local = vscode.Uri.parse(`http://127.0.0.1:${port}${path}`);
   // Through a remote connection the port is forwarded; on this machine it is itself.
   const external = await vscode.env.asExternalUri(local);
-  const src = external.toString(true) + '?in=vscode' + (anchor ? `#${encodeURIComponent(anchor)}` : '');
+  const src = external.toString(true) + '?' + ['in=vscode', ...query].join('&') + (anchor ? `#${encodeURIComponent(anchor)}` : '');
   let panel = panels.get(path);
   if (panel) {
     panel.title = title;

@@ -660,3 +660,41 @@ def test_hidden_is_create_no_window_on_windows_only(monkeypatch):
     assert proc.hidden() == {"creationflags": 0x08000000}
     monkeypatch.setattr(proc, "WINDOWS", False)
     assert proc.hidden() == {}
+
+
+def _free_port() -> int:
+    import socket
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+def test_a_free_port_is_free_even_when_the_connection_times_out(monkeypatch):
+    # Windows retries a connection to a closed local port instead of refusing
+    # it: the health check times out, and a restart said the port was taken.
+    port = _free_port()
+
+    def slow(*a, **k):
+        raise TimeoutError("timed out")
+    monkeypatch.setattr(client, "call", slow)
+    assert client.health(port) is None
+
+
+def test_a_port_something_holds_is_taken_when_it_does_not_answer(monkeypatch):
+    import socket
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    s.listen()
+    try:
+        port = s.getsockname()[1]
+
+        def slow(*a, **k):
+            raise TimeoutError("timed out")
+        monkeypatch.setattr(client, "call", slow)
+        assert not client.port_free(port)
+        with pytest.raises(client.Other):
+            client.health(port)
+    finally:
+        s.close()

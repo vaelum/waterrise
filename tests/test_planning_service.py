@@ -343,3 +343,20 @@ def test_the_shared_worker_is_served_with_the_page_version(server):
     status, body, headers = req(server, "GET", f"/static/{health['version']}/events.js")
     assert status == 200 and b"SharedWorker" in body and b"scope=all" in body
     assert headers["Content-Type"].startswith("text/javascript")
+
+
+def test_the_branch_is_read_from_the_head_file(tmp_path):
+    import subprocess
+    from waterrise import service
+    repo = tmp_path / "r"
+    repo.mkdir()
+    git = lambda *a, cwd=repo: subprocess.run(["git", "-C", str(cwd), *a], check=True, capture_output=True)
+    git("init", "-q", "-b", "trunk")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x")
+    assert service._branch(repo) == "trunk"
+    assert service._branch(repo / "deeper" / "still") == "trunk", "a folder inside the repository"
+    git("worktree", "add", "-q", "-b", "feature/x", str(tmp_path / "wt"))
+    assert service._branch(tmp_path / "wt") == "feature/x", "a linked worktree, through its .git file"
+    git("checkout", "-q", "--detach")
+    assert service._branch(repo) == ""
+    assert service._branch(tmp_path / "nothing") == ""

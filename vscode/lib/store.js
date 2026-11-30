@@ -7,6 +7,11 @@ const path = require('path');
 const vscode = require('vscode');
 
 const GAP = 1000;   // at most one reload of the projects a second, as the pages do
+// A failed load is tried again by itself: after 2 s, then 4 s, … at most 30 s
+// apart, until one works. Before, a load that failed while the event stream
+// stayed open (a slow or restarting service) left the views down until a
+// file changed.
+const RETRY_FIRST = 2000, RETRY_MOST = 30000;
 
 class Store {
   /** @param {import('./service').Service} service */
@@ -24,6 +29,8 @@ class Store {
     this.last = 0;
     this.timer = null;
     this.stream = null;
+    this.retryTimer = null;
+    this.retryPause = RETRY_FIRST;
     this.onlyHere = false;    // Projects: only this window's (the view's filter)
   }
 
@@ -40,10 +47,14 @@ class Store {
     this.reload();
   }
 
-  dispose() { if (this.stream) this.stream.close(); clearTimeout(this.timer); }
+  dispose() { this.disposed = true; if (this.stream) this.stream.close(); clearTimeout(this.timer); clearTimeout(this.retryTimer); }
 
   /** The port or state folder changed: start over. */
-  reconnect() { if (this.stream) this.stream.reconnect(); this.reload(); }
+  reconnect() {
+    clearTimeout(this.retryTimer); this.retryTimer = null; this.retryPause = RETRY_FIRST;
+    if (this.stream) this.stream.reconnect();
+    this.reload();
+  }
 
   heard(name, data) {
     if (name === 'hello') {
@@ -73,8 +84,11 @@ class Store {
         this.repos = data.repos || [];
         this.up = true;
         this.error = null;
+        this.retryPause = RETRY_FIRST;
+        clearTimeout(this.retryTimer); this.retryTimer = null;
       } catch (e) {
         this.down(e.message);
+        this.retryLater();
       } finally {
         this.last = Date.now();
         this.loading = null;
@@ -83,6 +97,14 @@ class Store {
       if (this.again) { this.again = false; this.schedule(); }
     })();
     return this.loading;
+  }
+
+  /** Load again after the current pause, which doubles each time up to RETRY_MOST. */
+  retryLater() {
+    if (this.disposed || this.retryTimer) return;
+    const wait = this.retryPause;
+    this.retryPause = Math.min(this.retryPause * 2, RETRY_MOST);
+    this.retryTimer = setTimeout(() => { this.retryTimer = null; this.reload(); }, wait);
   }
 
   down(why) {
@@ -122,4 +144,4 @@ function gitCommon(dir) {
   return found;
 }
 
-module.exports = { Store, gitCommon };
+module.exports = { Store, gitCommon, RETRY_FIRST, RETRY_MOST };

@@ -25,7 +25,8 @@ async function until(what, fn, wait = 5000) {
 
 const lastPanel = () => vscode.shown.filter(s => s.kind === 'panel').at(-1);
 // The page's address, without the `?in=vscode` that tells it where it is.
-const frameOf = (p) => ((p.panel.webview.html.match(/<iframe src="([^"]+)"/) || [])[1] || '').replace('?in=vscode', '');
+const frameOf = (p) => ((p.panel.webview.html.match(/<iframe src="([^"]+)"/) || [])[1] || '')
+  .replace(/&amp;/g, '&').replace('?in=vscode&', '?').replace('?in=vscode', '');
 
 test('the extension opens waterrise\'s pages, and answers nothing itself', { skip }, async (t) => {
   vscode.settings.port = PORT;
@@ -92,7 +93,8 @@ test('the extension opens waterrise\'s pages, and answers nothing itself', { ski
   const project = (await service.repos()).repos.find(r => r.slug === 'demo').path;
   vscode.workspace.workspaceFolders = [{ uri: { fsPath: path.join(project, 'planning'), scheme: 'file' }, name: 'planning' }];
   await vscode.commands.executeCommand('waterrise.openHere');
-  assert.equal(frameOf(lastPanel()), `${base}/r/demo/`);
+  // The window's folder goes with it: in a linked worktree, the page starts on its plans.
+  assert.equal(frameOf(lastPanel()), `${base}/r/demo/?at=${encodeURIComponent(path.join(project, 'planning'))}`);
   vscode.workspace.workspaceFolders = [{ uri: { fsPath: '/nowhere/at/all', scheme: 'file' }, name: 'x' }];
   await vscode.commands.executeCommand('waterrise.openHere');
   assert.equal(frameOf(lastPanel()), `${base}/`);

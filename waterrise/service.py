@@ -300,7 +300,38 @@ def _git_common(repo: Path) -> str:
     return str(repo)
 
 
+def _head_file(repo: Path) -> Path | None:
+    """The HEAD file of the checkout `repo` is in: `.git/HEAD`, or in a linked
+    worktree the one its `.git` file points to."""
+    for d in (repo, *repo.parents):
+        dot = d / ".git"
+        if dot.is_dir():
+            return dot / "HEAD"
+        if dot.is_file():
+            text = dot.read_text(encoding="utf-8", errors="replace").strip()
+            if not text.startswith("gitdir:"):
+                return None
+            return (d / text[len("gitdir:"):].strip()).resolve() / "HEAD"
+    return None
+
+
 def _branch(repo: Path) -> str:
+    """The branch checked out in `repo`, "" when detached or not a repository.
+
+    Read from the HEAD file, not asked of git: every /api/repos asked it for
+    every project, and on Windows a git process costs a good part of a second
+    (a project list took 1.4–2.2 s, 0.2 s once read). Git only when the file
+    says something this does not know."""
+    try:
+        head = _head_file(repo)
+        if head is not None:
+            text = head.read_text(encoding="utf-8", errors="replace").strip()
+            if text.startswith("ref: refs/heads/"):
+                return text[len("ref: refs/heads/"):]
+            if len(text) in (40, 64) and all(c in "0123456789abcdef" for c in text):
+                return ""                       # detached, as `git branch --show-current` says
+    except OSError:
+        pass
     try:
         out = subprocess.run(["git", "-C", str(repo), "branch", "--show-current"],
                              capture_output=True, text=True, timeout=5, encoding="utf-8",

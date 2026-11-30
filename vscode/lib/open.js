@@ -23,6 +23,16 @@ class Opener {
     return node.id ? `${repo}i/${encodeURIComponent(node.id)}` : repo;
   }
 
+  /**
+   * What a project's page is told about this window: its folders in that
+   * project (`at=`), so a window opened in a linked worktree starts on that
+   * worktree's plans. Each window keeps its own filter after that.
+   */
+  query(node) {
+    if (!node || node.id || !node.repo) return [];
+    return this.store.workspacePaths().filter(f => m.isHere(node.repo, [f])).map(f => 'at=' + encodeURIComponent(f.path));
+  }
+
   title(node) {
     if (node.id) return (node.it && node.it.title) || node.id;
     return (node.repo && (node.repo.name || node.repo.slug)) || node.slug;
@@ -33,7 +43,7 @@ class Opener {
     if (!node) return;
     const where = vscode.workspace.getConfiguration('waterrise').get('openItemsIn', 'editor');
     if (where === 'browser') return this.openInBrowser(node);
-    return panel.open(this.service, this.pagePath(node), this.title(node));
+    return panel.open(this.service, this.pagePath(node), this.title(node), undefined, this.query(node));
   }
 
   /** An item's page at one of its comment threads. */
@@ -50,7 +60,8 @@ class Opener {
   }
 
   async openInBrowser(node) {
-    const uri = vscode.Uri.parse(`${this.service.base()}${node ? this.pagePath(node) : '/'}`);
+    const q = this.query(node);
+    const uri = vscode.Uri.parse(`${this.service.base()}${node ? this.pagePath(node) : '/'}${q.length ? '?' + q.join('&') : ''}`);
     return vscode.env.openExternal(await vscode.env.asExternalUri(uri));
   }
 
