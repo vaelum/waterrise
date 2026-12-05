@@ -5,6 +5,8 @@
 // show its log, add a workspace. Plans are read and answered in the pages.
 'use strict';
 
+const fs = require('fs');
+const path = require('path');
 const vscode = require('vscode');
 const { Service } = require('./lib/service');
 const { Store } = require('./lib/store');
@@ -105,18 +107,29 @@ function activate(context) {
   cmd('waterrise.open', node => opener.open(node));
   cmd('waterrise.openInBrowser', node => opener.openInBrowser(node));
   cmd('waterrise.openFile', node => opener.openFile(node));
+  // "Open in waterrise" on an HTML file: its linked report's page, commentable.
+  cmd('waterrise.openHtml', uri => opener.openHtml(uri));
   // "Start work plan" in a plan's page (amos, 2026-11-29): a new Claude Code
-  // tab with the work-plan MCP prompt typed in; the user sends it. Claude
+  // tab with the waterrise-work-plan skill's command typed in (its short name, not the
+  // MCP prompt's /mcp__… one: amos, 2026-12-05); the user sends it. Claude
   // Code's own command takes the prompt as its second argument.
   // A link Ctrl+clicked, middle-clicked or "Open in new tab" in a page: that
   // page in a tab of its own (amos, 2026-12-05).
   panel.onMessage(msg => {
     if (!msg) return;
-    if (msg.wr === 'work-plan') return startWorkPlan(msg.slug, msg.id);
+    if (msg.wr === 'start-plan') return startWorkPlan(msg.slug, msg.id);
     if (msg.wr === 'open') return opener.openPathInNewTab(msg.path, msg.anchor);
+    // A linked report's page: its HTML file in an editor, and nothing but an existing .html file.
+    if (msg.wr === 'open-file') return openLinkedFile(msg.path);
     // An id right-clicked in a page: the webview's frame has no clipboard of its own.
     if (msg.wr === 'copy' && typeof msg.text === 'string' && /^[\w./-]{1,100}$/.test(msg.text)) return vscode.env.clipboard.writeText(msg.text);
+    // A code block's Copy button in a page: its text as it is, up to 200,000 characters.
+    if (msg.wr === 'copy-code' && typeof msg.text === 'string' && msg.text.length <= 200000) return vscode.env.clipboard.writeText(msg.text);
   });
+  function openLinkedFile(p) {
+    if (typeof p !== 'string' || p.length >= 4096 || !path.isAbsolute(p) || !/\.html?$/i.test(p) || !fs.existsSync(p)) return;
+    return vscode.window.showTextDocument(vscode.Uri.file(p));
+  }
   // Its tabs come back after a restart or Reload Window.
   context.subscriptions.push(vscode.window.registerWebviewPanelSerializer(panel.TYPE, panel.restorer(service)));
   async function startWorkPlan(slug, id) {
@@ -124,7 +137,7 @@ function activate(context) {
     const repo = store.repo(slug);
     const it = repo && (repo.items || []).find(i => i.id === id);
     if (!it || it.kind !== 'plan') return vscode.window.showErrorMessage(`waterrise: no plan ${id} in ${slug}`);
-    const prompt = `/mcp__work-plan__work_plan ${id}`;
+    const prompt = `/waterrise-work-plan ${id}`;  // the skill's short name for the MCP prompt
     const have = await vscode.commands.getCommands(true);
     if (!have.includes(m.CLAUDE_OPEN)) {
       await vscode.env.clipboard.writeText(prompt);

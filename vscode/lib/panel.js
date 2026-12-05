@@ -12,8 +12,9 @@ let onAsk = null;           // what the page asks of VS Code: (message) => void
 
 /**
  * What a page may ask of VS Code, by postMessage through this tab's document:
- * `{wr: 'work-plan', slug, id}` (amos, 2026-11-29) and `{wr: 'open', path,
- * anchor}`, a page in a new tab (amos, 2026-12-05), handled by extension.js.
+ * `{wr: 'start-plan', slug, id}` (amos, 2026-11-29) and `{wr: 'open', path,
+ * anchor}`, a page in a new tab (amos, 2026-12-05), and `{wr: 'open-file', path}`,
+ * a linked report's HTML file in an editor, handled by extension.js.
  * The page knows it is in VS Code by `?in=vscode`.
  */
 function onMessage(fn) { onAsk = fn; }
@@ -90,7 +91,7 @@ function html(origin, src, title, state) {
   const frame = `${origin.scheme}://${origin.authority}`;
   const nonce = require('crypto').randomBytes(16).toString('base64');
   // The relay: a message from the page's own frame, of a known shape, goes on
-  // to the extension (work-plan, open, at, copy) or to VS Code's keybindings (key); nothing
+  // to the extension (start-plan, open, open-file, at, copy, copy-code) or to VS Code's keybindings (key); nothing
   // else does.
   return `<!doctype html>
 <html><head><meta charset="utf-8">
@@ -109,7 +110,7 @@ iframe{border:0;width:100%;height:100%;display:block}</style>
   window.addEventListener('message', function (e) {
     const d = e.data;
     if (e.source !== frame.contentWindow || e.origin !== ${JSON.stringify(frame)} || !d) return;
-    if (d.wr === 'work-plan' && typeof d.slug === 'string' && typeof d.id === 'string') api.postMessage({ wr: 'work-plan', slug: d.slug, id: d.id });
+    if (d.wr === 'start-plan' && typeof d.slug === 'string' && typeof d.id === 'string') api.postMessage({ wr: 'start-plan', slug: d.slug, id: d.id });
     if (d.wr === 'open' && page(d.path)) api.postMessage({ wr: 'open', path: d.path, anchor: typeof d.anchor === 'string' ? d.anchor.slice(0, 200) : '' });
     if (d.wr === 'at' && page(d.path) && typeof d.title === 'string') {
       const title = d.title.slice(0, 200);
@@ -119,7 +120,11 @@ iframe{border:0;width:100%;height:100%;display:block}</style>
       api.setState(state);
       api.postMessage({ wr: 'at', path: d.path, title: title });
     }
+    // A linked report's page: its HTML file, by its absolute path, in an editor (the extension checks it is one).
+    if (d.wr === 'open-file' && typeof d.path === 'string' && d.path.length < 4096 && /^(\\/|[A-Za-z]:[\\\\\\/])/.test(d.path)) api.postMessage({ wr: 'open-file', path: d.path });
     if (d.wr === 'copy' && typeof d.text === 'string' && /^[\\w.\\/-]{1,100}$/.test(d.text)) api.postMessage({ wr: 'copy', text: d.text });
+    // A code block's Copy button (amos, 2026-12-05): its text, whatever it is, within a size.
+    if (d.wr === 'copy-code' && typeof d.text === 'string' && d.text.length <= 200000) api.postMessage({ wr: 'copy-code', text: d.text });
     if (d.wr === 'key' && (d.type === 'keydown' || d.type === 'keyup') && typeof d.key === 'string' && typeof d.code === 'string') press(d);
   });
   // A key pressed in the page, pressed again here, where VS Code listens for

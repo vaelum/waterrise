@@ -7,6 +7,54 @@ accepts an installed waterrise that is at least the pin, as long as the pin is
 not older than `OLDEST_PIN` (the oldest one it still serves; a release that
 breaks its callers raises it). Keep these sections accurate before tagging.
 
+## [2026.12.1]
+
+### Changed — rename these where you named them
+
+- **The skills are `waterrise-planning` and `waterrise-work-plan`, and the MCP
+  server is `waterrise`.** `/work-plan <plan>` is now `/waterrise-work-plan
+  <plan>`, `/mcp__work-plan__work_plan` is `/mcp__waterrise__work_plan`, and
+  the tools are `mcp__waterrise__plan_status` and
+  `mcp__waterrise__wait_for_plan`. description's `agents install` makes the new
+  links and server entry and removes the old ones; a permission allow-list
+  that names `mcp__work-plan__…` needs the new name by hand.
+- **The bar at the bottom of an item's page is gone**, with its counts, To-do,
+  Only what is open and Copy answers. Pause is in the side panel.
+- **While an agent works a plan, the top of its page says so** ("agent working
+  on it", or "waiting on you") where VS Code offered Start work plan, and the
+  marker under the title is gone. Start work plan types
+  `/waterrise-work-plan <id>`.
+
+### Added
+
+- **Comments on any HTML file: linked reports.** A report's sidecar may name a
+  `source`, an HTML file elsewhere in the project, instead of a stored `file`:
+  the page shows it from disk with the files beside it and below (its CSS,
+  images, scripts), in the same sandbox, with comments on the whole document
+  and on an element. `waterrise open FILE` makes or finds the linked report and
+  prints its URL; in VS Code, **Open in waterrise** in an HTML file's menu does
+  the same in a tab. `check` warns about remote resources and credentials in a
+  linked file (errors with `--strict`). Its card and page say *linked* and name
+  the file, and `status` names it beside a comment, for the agent to edit.
+- **`/waterrise-work-comments <item>`** (the `work_comments` prompt): an agent
+  answers, applies and resolves the comments on a plan, report, note or review
+  as you write them, and waits for more, without starting any step.
+  `plan_status` and `wait_for_plan` take `only = "comments"`, and a plan's
+  status lists the comments on its reports as `report-comment <h-id> <c…>`.
+- **Code blocks have a Copy button**, everywhere the page renders Markdown, and
+  in the VS Code tab too.
+- **Files in comments.** Paste or drop an image into any message box, or pick
+  any file with Attach (10 MB each). They are kept in the state folder on this
+  machine, never in git; images show in the thread, and `status` gives the
+  agent their paths.
+- **Questions with options in a thread.** `waterrise reply ID c… TEXT --option
+  A --option B [--multiple]`; the user answers with a click, and the pick is
+  their next message.
+- **▶ Run on a user step.** A user step may have `run`, one non-interactive
+  command: the page shows it with ▶ Run, the service runs it in the plan's
+  checkout on a confirmed click (only as the page showed it), its output and
+  exit status go live into the step's protocol, and Stop ends it.
+
 ## [2026.11.7]
 
 ### Added

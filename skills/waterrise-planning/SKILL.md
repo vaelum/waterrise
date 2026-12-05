@@ -1,5 +1,5 @@
 ---
-name: planning
+name: waterrise-planning
 description: Plan, decide and track work in a repository with waterrise — typed plans, decisions, reviews and notes in `planning/`, the user's answers and approvals through the local pages, and approval gates. Use whenever a repository has a `planning/` folder, when the user asks for a plan, a decision, a roadmap, an approval or "what is waiting on me", and before acting on any step of a plan.
 ---
 
@@ -89,6 +89,7 @@ and is the same thing; below, `waterrise` stands for either.
 | `run ID STEP -- COMMAND ...` | a command, its output into the step's protocol |
 | `convert FILE` | a typed skeleton from a Markdown plan or an old HTML form |
 | `serve` | start or join the one local service, register this repository, print the URL |
+| `open FILE` | a linked report on an HTML file in the project (found or made), and its URL |
 | `service [status\|stop\|restart\|logs]` | the service itself |
 | `install [--check VERSION] [--boot]` | waterrise itself: its venv, the launcher, the unit |
 
@@ -100,6 +101,10 @@ and is the same thing; below, `waterrise` stands for either.
 | **Extend** | comments on any part, or writes in a plan's chat | read comments in `status`; answer a chat message with `waterrise reply`; change the item, `waterrise resolve` each |
 | **Track** | watches, ticks their own steps | set `state` (`active`, then `done` with `commit`), append `[[log]]`, `waterrise check` |
 | **Gate** | approves or disapproves a step, or a plan leaving `draft/` | `waterrise gate` right before the action; stop on a closed gate |
+
+A user step whose manual action is one command that asks nothing gets a
+`run` with it: the user runs it with ▶ Run in the page, and its output lands
+in the step's protocol.
 
 Gate every step that is hard to undo or visible outside the machine: a push to
 a main branch, a deploy, a release, deleting data, rotating credentials,

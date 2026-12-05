@@ -1,7 +1,7 @@
 """`waterrise hook post-tool-use`: what the user did in a plan's page, told to
 the agent working it between two of its tool calls (amos, 2026-12-05).
 
-An agent working a plan with `/work-plan` hears from the page only when it
+An agent working a plan with `/waterrise-work-plan` hears from the page only when it
 calls `plan_status` or `wait_for_plan`: before a step, and while it waits. A
 comment written while it is in the middle of a long step waited for the step
 to end. Claude Code runs this after every tool call (a `PostToolUse` hook);
@@ -106,7 +106,7 @@ def _save(path: Path, data: dict) -> None:
 
 def news(event: dict, *, status=None, stamp=None) -> str | None:
     """What to tell the agent of `event`'s session, or None. `status` and
-    `stamp` are the work-plan server's (tests give their own)."""
+    `stamp` are the waterrise MCP server's (tests give their own)."""
     from . import mcp
     status = status or mcp.status
     stamp = stamp or mcp.stamp

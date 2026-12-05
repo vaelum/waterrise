@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""The work-plan MCP server: stdio, newline-delimited JSON-RPC 2.0.
+"""The waterrise MCP server: stdio, newline-delimited JSON-RPC 2.0.
 
     python3 waterrise/mcp/server.py
 
-description's `agents install claude-code` registers it as `work-plan`, from
-its waterrise submodule. In Claude Code it brings the prompt
-`/mcp__work-plan__work_plan <plan>` (more easily typed as the
-`/work-plan <plan>` skill, which inlines the same text) and the tools
+description's `agents install claude-code` registers it as `waterrise`, from
+its waterrise submodule. In Claude Code it brings the prompts
+`/mcp__waterrise__work_plan <plan>` and `/mcp__waterrise__work_comments <item>`
+(more easily typed as the `/waterrise-work-plan <plan>` and
+`/waterrise-work-comments <item>` skills, which inline the same text) and the tools
 `plan_status` and `wait_for_plan`; see waterrise/mcp/__init__.py for what they
 do. Run as a script, it finds the waterrise package two levels up, so it needs
 nothing installed but the `waterrise` it calls.
@@ -27,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 from waterrise import mcp as workplan  # noqa: E402  (needs the path above)
 
-NAME = "work-plan"
+NAME = "waterrise"
 VERSION = "1"
 PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
 
@@ -38,8 +39,13 @@ coming back to the chat. `plan_status` says what is for you and what waits on th
 `work_plan` prompt, or follow it: work, wait, work, until the plan is done."""
 
 PLAN_ARG = {"type": "string",
-            "description": "The plan: its id (p-xxxxxx), repo:id (e.g. myapp:p-32a9sd), "
-                           "or the path to its TOML file."}
+            "description": "The plan (or, with only = comments, any item: report, note, review): its id "
+                           "(p-xxxxxx), repo:id (e.g. myapp:p-32a9sd), or the path to its TOML file."}
+
+ONLY_ARG = {"type": "string", "enum": ["comments"],
+            "description": "\"comments\": only the comments that wait on you (on the item and, for a plan, "
+                           "on its reports); steps, answers, ticks, approvals and moves are left out. "
+                           "For the work_comments prompt."}
 
 TOOLS = [
     {
@@ -48,7 +54,7 @@ TOOLS = [
         "description": "What a plan needs now: the steps, answers, comments and moves that are "
                        "for you, what waits on the user, and the plan's page. Reads `waterrise status`; "
                        "changes nothing.",
-        "inputSchema": {"type": "object", "properties": {"plan": PLAN_ARG}, "required": ["plan"]},
+        "inputSchema": {"type": "object", "properties": {"plan": PLAN_ARG, "only": ONLY_ARG}, "required": ["plan"]},
         "annotations": {"readOnlyHint": True, "openWorldHint": False},
     },
     {
@@ -63,10 +69,20 @@ TOOLS = [
             "plan": PLAN_ARG,
             "minutes": {"type": "number", "minimum": 0, "maximum": workplan.MAX_WAIT_MINUTES,
                         "description": f"How long to block at most (default {workplan.DEFAULT_WAIT_MINUTES})."},
+            "only": ONLY_ARG,
         }, "required": ["plan"]},
         "annotations": {"readOnlyHint": True, "openWorldHint": False},
     },
 ]
+
+COMMENTS_PROMPT = {
+    "name": "work_comments",
+    "title": "Work an item's comments",
+    "description": "Answer, apply and resolve the comments on a plan, report, note or review as the user "
+                   "writes them in its page, without starting any of a plan's steps.",
+    "arguments": [{"name": "item", "description": "The item: its id (p-…, h-…, n-…, r-…), repo:id, or the path "
+                                                  "to its TOML file.", "required": True}],
+}
 
 PROMPT = {
     "name": "work_plan",
@@ -77,6 +93,53 @@ PROMPT = {
 }
 
 
+def comment_rules(item: str) -> str:
+    """How to handle comments: one text for both prompts, so they never drift."""
+    return f"""each is a thread, and yours while the user had the last word in it. \
+Answer in it with `waterrise reply <id> <c…> TEXT` (what you will do, or a question back; \
+add `--option A --option B` to ask a question the user answers with a click), change what it asks to change, \
+and `waterrise resolve <id> <c…> --note` with what changed. Only the user closes a thread; \
+if they write again, it is yours again. A comment on the whole plan is a message in the chat beside it. \
+A comment on one of the plan's reports is listed as `report-comment <h-id> <c…>`: reply and resolve it \
+with that report's id; to change a stored report, edit its HTML in `planning/reports/`, and a linked one, \
+the file on disk the line names. Files the user attached to a message are listed with their paths: read \
+them, they are part of what the user said. `{item}` is the item these comments are on"""
+
+
+def comments_prompt_text(item: str) -> str:
+    return f"""\
+Work the comments on `{item}`, without the user having to come back to this conversation, and start none \
+of its steps.
+
+The user talks to you only through the item's page: comments, replies, and the chat beside a plan. You \
+answer there too. So this is one loop:
+
+1. Load the `waterrise-planning` skill and run `waterrise guide`. Run every planning command as \
+`waterrise <command>` in the item's repository (`plan_status` names it). Follow the guide and the \
+repository's own rules; this prompt changes none of them. Edit and commit the item's file and its answers \
+where `plan_status` says they live, with `git -C <that checkout> commit -- <files>`.
+2. Call `plan_status` with plan `{item}` and only `comments`.
+3. For every comment it lists: {comment_rules(item)}.
+   What you may change: the item's text (its why, sections, steps' text, a decision's wording and \
+options, a note's sections, a review's findings), a report's HTML, a linked report's file on disk, and \
+the files those name, as the comment asks. Commit each change. Run `waterrise check` after every edit \
+of the item.
+   What you never do here: set a step `active` or `done`, run a step's work, `waterrise gate`, \
+`waterrise move`, resolve a decision, or write `planning/answers/`. A comment that asks for a step's \
+work to be done gets a reply saying that is `/waterrise-work-plan`'s job; on a plan, you may turn it \
+into a new step.
+4. When nothing is left, call `wait_for_plan` with plan `{item}` and only `comments`.
+   - NEW COMMENT: go back to 2.
+   - NOTHING YET: call it again, at once, without writing anything. Do not end your turn because the \
+user is quiet; waiting is the job.
+   - ERROR: look at it, fix what is yours to fix, and wait again.
+5. Stop only when the user tells you to stop, in a comment (the chat beside a plan) or here: answer \
+that comment, resolve it, and say here what you changed, with commits.
+
+Keep your output in this conversation short: one line per comment handled.
+"""
+
+
 def prompt_text(plan: str) -> str:
     return f"""\
 Work the plan `{plan}` to the end, without the user having to come back to this conversation.
@@ -84,7 +147,7 @@ Work the plan `{plan}` to the end, without the user having to come back to this 
 The user talks to you only through the plan's page (decisions, approvals, ticks, comments). \
 You talk to the user only through the plan file. So this is one long loop:
 
-1. Load the `planning` skill and run `waterrise guide`. Run every planning command as \
+1. Load the `waterrise-planning` skill and run `waterrise guide`. Run every planning command as \
 `waterrise <command>` in the plan's repository (`plan_status` names it); in a butler \
 project pinned to a calendar version (v2026.x), `python butler.py planning <command>` is the same command. \
 Follow the guide and the repository's own rules throughout; this prompt changes none of them. \
@@ -96,10 +159,7 @@ Protocols stay in the main checkout whatever you do.
 3. If it says WORK, do all of it, in this order:
    - answers: act on each answered decision, then record `resolved`, `outcome`, `resolved_on`;
    - disapprovals: drop the step with the user's note as `reason`, or rewrite it (which asks again);
-   - comments: each is a thread, and yours while the user had the last word in it. Answer in it \
-with `waterrise reply <id> <c…> TEXT` (what you will do, or a question back), change the plan as asked, \
-and `waterrise resolve <id> <c…> --note` with what changed. Only the user closes a thread; \
-if they write again, it is yours again. A comment on the whole plan is a message in the chat beside it;
+   - comments: {comment_rules(plan)};
    - ticked user steps: set them `done`;
    - ready steps: `state = "active"`, do the work, commit, `state = "done"` with `commit`, \
 a `[[log]]` entry, `updated`, `waterrise check`. Keep the step's protocol as you go: \
@@ -199,14 +259,18 @@ class Server:
         elif method == "tools/list":
             self.reply(rid, {"tools": TOOLS})
         elif method == "prompts/list":
-            self.reply(rid, {"prompts": [PROMPT]})
+            self.reply(rid, {"prompts": [PROMPT, COMMENTS_PROMPT]})
         elif method == "prompts/get":
-            if params.get("name") != PROMPT["name"]:
-                self.reply(rid, error={"code": -32602, "message": f"no prompt {params.get('name')!r}"})
+            name, args = params.get("name"), params.get("arguments") or {}
+            if name == PROMPT["name"]:
+                desc, text = PROMPT["description"], prompt_text(args.get("plan", ""))
+            elif name == COMMENTS_PROMPT["name"]:
+                desc, text = COMMENTS_PROMPT["description"], comments_prompt_text(args.get("item", ""))
+            else:
+                self.reply(rid, error={"code": -32602, "message": f"no prompt {name!r}"})
                 return
-            plan = (params.get("arguments") or {}).get("plan", "")
-            self.reply(rid, {"description": PROMPT["description"], "messages": [
-                {"role": "user", "content": {"type": "text", "text": prompt_text(plan)}}]})
+            self.reply(rid, {"description": desc, "messages": [
+                {"role": "user", "content": {"type": "text", "text": text}}]})
         elif method == "tools/call":
             ev = threading.Event()
             self.cancelled[rid] = ev
@@ -224,11 +288,12 @@ class Server:
                            "params": {"progressToken": token, "progress": round(done),
                                       "total": round(total), "message": "waiting on the user"}})
         try:
+            only = args.get("only") if args.get("only") == "comments" else None
             if name == "plan_status":
-                text = workplan.tool_status(args.get("plan", ""), self.cwd)
+                text = workplan.tool_status(args.get("plan", ""), self.cwd, only=only)
             elif name == "wait_for_plan":
                 text = workplan.tool_wait(args.get("plan", ""), self.cwd, args.get("minutes"),
-                                          cancelled=ev.is_set, progress=progress)
+                                          cancelled=ev.is_set, progress=progress, only=only)
             else:
                 self.reply(rid, error={"code": -32602, "message": f"unknown tool {name!r}"})
                 return
@@ -271,8 +336,11 @@ def utf8_stdio() -> None:
 if __name__ == "__main__":
     utf8_stdio()
     # `--prompt <plan>` prints the prompt instead of serving, for the
-    # `/work-plan` skill (skills/work-plan), which inlines it.
+    # `/waterrise-work-plan` skill (skills/waterrise-work-plan), which inlines it;
+    # `--prompt work_comments <item>` the other one, for /waterrise-work-comments.
     if len(sys.argv) == 3 and sys.argv[1] == "--prompt":
         sys.stdout.write(prompt_text(sys.argv[2]))
+    elif len(sys.argv) == 4 and sys.argv[1] == "--prompt" and sys.argv[2] in (PROMPT["name"], COMMENTS_PROMPT["name"]):
+        sys.stdout.write((prompt_text if sys.argv[2] == PROMPT["name"] else comments_prompt_text)(sys.argv[3]))
     else:
         Server().serve()

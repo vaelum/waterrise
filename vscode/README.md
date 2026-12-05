@@ -32,6 +32,9 @@ from the Extensions view (… → Install from VSIX).
 - **This folder's project.** The status bar's button opens its page; with
   several projects open, a pick; with none, the overview.
 - **Open a Plan…** Any plan of any project, by title, id or project.
+- **Open in waterrise**, on an `.html` file in the explorer's or an editor's
+  menu: `waterrise open <file>` finds or makes its linked report, and its page
+  opens in a tab, to comment on. A linked report's page opens its file in the editor.
 - **The service.** The Service view, a flat list under Projects: what runs
   (version and address), and each thing to do to it, one click each:
   - *Update waterrise*: pulls the checkout waterrise was installed from,
@@ -52,7 +55,7 @@ from the Extensions view (… → Install from VSIX).
 |---|---|---|
 | `waterrise.port` | 0 | the service's port; 0 reads the running service's `service.json`, else 8765 |
 | `waterrise.stateDirectory` | | waterrise's state folder, if not the usual one |
-| `waterrise.command` | `waterrise` | the command for start, logs and adding a workspace |
+| `waterrise.command` | `waterrise` | the command for start, logs, adding a workspace and Open in waterrise |
 | `waterrise.openItemsIn` | `editor` | where a page opens: `editor` or `browser` |
 
 ## How it reaches the service

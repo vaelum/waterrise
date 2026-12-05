@@ -28,27 +28,37 @@ The heart of it:
 
 ## With Claude Code
 
-The repository has two skills and an MCP server:
+The repository has three skills and an MCP server:
 
-- `skills/planning`, the short version of the rules, loaded whenever a
+- `skills/waterrise-planning`, the short version of the rules, loaded whenever a
   repository has a `planning/` folder;
-- `skills/work-plan`, the `/work-plan <plan>` command: work a plan to the end
+- `skills/waterrise-work-plan`, the `/waterrise-work-plan <plan>` command: work a plan to the end
   while you answer in its page;
-- `waterrise/mcp/server.py`, the `work-plan` MCP server, with the tools
+- `skills/waterrise-work-comments`, the `/waterrise-work-comments <item>` command:
+  answer, apply and resolve the comments on a plan, report, note or review as
+  you write them, without starting any step; it waits for more until you tell
+  it to stop, in the chat or a comment;
+- `waterrise/mcp/server.py`, the `waterrise` MCP server, with the prompts
+  `work_plan` and `work_comments` (what the two commands type in) and the tools
   `plan_status` (what is for the agent now, and what waits on you) and
-  `wait_for_plan` (block until you act in the page).
+  `wait_for_plan` (block until you act in the page; with `only = comments`,
+  until you comment).
 
 To use them, link the skill folders from your checkout and register the
 server:
 
 ```
-ln -s "$PWD/skills/planning" ~/.claude/skills/planning
-ln -s "$PWD/skills/work-plan" ~/.claude/skills/work-plan
-claude mcp add --scope user work-plan -- python3 "$PWD/waterrise/mcp/server.py"
+ln -s "$PWD/skills/waterrise-planning" ~/.claude/skills/waterrise-planning
+ln -s "$PWD/skills/waterrise-work-plan" ~/.claude/skills/waterrise-work-plan
+ln -s "$PWD/skills/waterrise-work-comments" ~/.claude/skills/waterrise-work-comments
+claude mcp add --scope user waterrise -- python3 "$PWD/waterrise/mcp/server.py"
 ```
 
-The work-plan skill runs the server from its own folder's checkout, so link
-it rather than copy it.
+The two command skills run the server from their own folder's checkout, so
+link them rather than copy them. Before 2026.12, the skills were `planning`
+and `work-plan` and the server `work-plan`: remove those links and the old
+server (`claude mcp remove work-plan`), and rename `mcp__work-plan__…` in a
+permission allow-list to `mcp__waterrise__…`.
 
 So that a comment reaches an agent in the middle of a long step, and not only
 before the next one, add waterrise's hook to `~/.claude/settings.json`:
@@ -64,7 +74,7 @@ nothing, and costs a few file reads.
 
 ## While it works
 
-A plan's page is where you steer the agent working it with `/work-plan`:
+A plan's page is where you steer the agent working it with `/waterrise-work-plan`:
 
 - **Pause and Continue**, at the top of the side panel. Paused, the agent
   finishes the step it is on, commits and records it, starts nothing new, and
@@ -76,13 +86,17 @@ A plan's page is where you steer the agent working it with `/work-plan`:
 - **Working, or waiting on you**: a plan an agent is on right now has a
   marker on its card and its page, pulsing while the agent works and amber
   while it waits for you. It goes when the agent's session ends.
+- **Questions, files and code**: the agent may ask a question with options in a
+  thread, which you answer with a click; you can attach screenshots and files
+  to any message, which the agent reads; commands come in code blocks with a
+  Copy button, and a user step's command may have ▶ Run.
 - **Progress, the timeline and the protocols**: the side panel shows each
   phase and step as it goes, the plan's timeline its log and every note newest
   first, and the step being worked on has its protocol open and following.
 
 ## Several agents
 
-`/work-plan` may work independent steps at once. When two or more agent steps
+`/waterrise-work-plan` may work independent steps at once. When two or more agent steps
 are ready, have no gate and touch different files, the agent hands each to a
 subagent, which works that step only: it keeps the step's protocol and commits
 its own files by path, and never edits the plan, your answers or another step's

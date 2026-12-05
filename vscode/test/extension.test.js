@@ -12,6 +12,22 @@ const { Service } = require('../lib/service');
 const PORT = Number(process.env.WATERRISE_TEST_PORT || 0);
 const skip = !PORT && 'needs a service: tests/test_vscode.py runs this';
 
+/** A `waterrise` command that runs this checkout's waterrise, for `waterrise.command`. */
+function cliOfThisCheckout() {
+  const fs = require('fs');
+  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'wr-cli-'));
+  const src = path.resolve(__dirname, '..', '..');
+  const python = process.env.WATERRISE_TEST_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+  if (process.platform === 'win32') {
+    const f = path.join(dir, 'waterrise.cmd');
+    fs.writeFileSync(f, `@echo off\r\nset "PYTHONPATH=${src}"\r\n"${python}" -m waterrise %*\r\n`);
+    return f;
+  }
+  const f = path.join(dir, 'waterrise');
+  fs.writeFileSync(f, `#!/bin/sh\nPYTHONPATH='${src}' exec '${python}' -m waterrise "$@"\n`, { mode: 0o755 });
+  return f;
+}
+
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 async function until(what, fn, wait = 5000) {
   const end = Date.now() + wait;
@@ -75,16 +91,16 @@ test('the extension opens waterrise\'s pages, and answers nothing itself', { ski
 
   // "Start work plan": the page's ask opens Claude Code with the prompt typed in.
   vscode.externalCommands.add('claude-vscode.editor.open');
-  await tab.panel.receive({ wr: 'work-plan', slug: 'demo', id: 'p-4k7x2m' });
+  await tab.panel.receive({ wr: 'start-plan', slug: 'demo', id: 'p-4k7x2m' });
   const ran = vscode.shown.filter(s => s.kind === 'command').at(-1);
-  assert.deepEqual([ran.id, ran.args[1]], ['claude-vscode.editor.open', '/mcp__work-plan__work_plan p-4k7x2m']);
+  assert.deepEqual([ran.id, ran.args[1]], ['claude-vscode.editor.open', '/waterrise-work-plan p-4k7x2m']);
   // Not a plan, or no Claude Code: nothing opens; without it the prompt is copied.
   const before = vscode.shown.length;
-  await tab.panel.receive({ wr: 'work-plan', slug: 'demo', id: 'not-an-id' });
+  await tab.panel.receive({ wr: 'start-plan', slug: 'demo', id: 'not-an-id' });
   assert.equal(vscode.shown.length, before);
   vscode.externalCommands.delete('claude-vscode.editor.open');
-  await tab.panel.receive({ wr: 'work-plan', slug: 'demo', id: 'p-4k7x2m' });
-  assert.equal(vscode.shown.filter(s => s.kind === 'clipboard').at(-1).text, '/mcp__work-plan__work_plan p-4k7x2m');
+  await tab.panel.receive({ wr: 'start-plan', slug: 'demo', id: 'p-4k7x2m' });
+  assert.equal(vscode.shown.filter(s => s.kind === 'clipboard').at(-1).text, '/waterrise-work-plan p-4k7x2m');
 
   // The project's row opens the project's page.
   const repoClick = projects.getTreeItem(repo).command;
@@ -125,6 +141,12 @@ test('the extension opens waterrise\'s pages, and answers nothing itself', { ski
   assert.equal(vscode.shown.filter(s => s.kind === 'clipboard').at(-1).text, 'p-4k7x2m');
   await projectTab.receive({ wr: 'copy', text: 'rm -rf /' });
   assert.equal(vscode.shown.filter(s => s.kind === 'clipboard').at(-1).text, 'p-4k7x2m');
+  // A code block's Copy button: its text exactly as it is, newlines and all, within a size.
+  const block = '  indented\nrm -rf /tmp/x <b>\n';
+  await projectTab.receive({ wr: 'copy-code', text: block });
+  assert.equal(vscode.shown.filter(s => s.kind === 'clipboard').at(-1).text, block);
+  await projectTab.receive({ wr: 'copy-code', text: 'x'.repeat(200001) });
+  assert.equal(vscode.shown.filter(s => s.kind === 'clipboard').at(-1).text, block, 'not past the size');
 
   // This folder's project, in one step; outside every project, the overview.
   const project = (await service.repos()).repos.find(r => r.slug === 'demo').path;
@@ -219,6 +241,48 @@ test('the extension opens waterrise\'s pages, and answers nothing itself', { ski
   // Open in its page, at the thread.
   await vscode.commands.executeCommand('waterrise.openComment', th);
   assert.equal(frameOf(lastPanel()), `${base}/r/demo/i/p-4k7x2m#comment-${made.id}`);
+
+  // "Open in waterrise" on an HTML file: `waterrise open` (this checkout's)
+  // finds or makes its linked report, and its page opens in a tab.
+  const fakeCli = cliOfThisCheckout();
+  vscode.settings.command = fakeCli;
+  const page = path.join(project, 'bench', 'out.html');
+  fs.mkdirSync(path.dirname(page), { recursive: true });
+  fs.writeFileSync(page, '<!doctype html><html><head><title>Bench</title></head><body><h2>x</h2></body></html>\n');
+  await vscode.commands.executeCommand('waterrise.openHtml', vscode.Uri.file(page));
+  const report = frameOf(lastPanel());
+  assert.match(report, new RegExp(`^${base}/r/demo/i/[a-z]-[0-9a-z]+$`), JSON.stringify(vscode.shown.filter(s => s.kind === 'error').at(-1)));
+  assert.match(lastPanel().panel.title, /^waterrise - demo · Bench$/);
+  const sidecars = fs.readdirSync(path.join(project, 'planning', 'reports'));
+  assert.equal(sidecars.length, 1);
+  // Twice: the same report, in the tab that shows it already.
+  const panelsBefore = tabs();
+  vscode.window.activeTextEditor = { document: { uri: vscode.Uri.file(page) } };
+  await vscode.commands.executeCommand('waterrise.openHtml');
+  vscode.window.activeTextEditor = undefined;
+  assert.equal(frameOf(lastPanel()), report);
+  assert.equal(tabs(), panelsBefore, 'not another tab');
+  assert.deepEqual(fs.readdirSync(path.join(project, 'planning', 'reports')), sidecars);
+  // An HTML file in no project: the command's own message, in an error.
+  const outside = path.join(fs.mkdtempSync(path.join(require('os').tmpdir(), 'wr-html-')), 'lost.html');
+  fs.writeFileSync(outside, '<p>x</p>\n');
+  await vscode.commands.executeCommand('waterrise.openHtml', vscode.Uri.file(outside));
+  assert.match(vscode.shown.filter(s => s.kind === 'error').at(-1).msg, /^waterrise: .*lost\.html is in no project/);
+  assert.equal(tabs(), panelsBefore);
+  // Not an HTML file: nothing runs.
+  await vscode.commands.executeCommand('waterrise.openHtml', vscode.Uri.file(path.join(project, 'planning', 'todo', 'a.toml')));
+  assert.match(vscode.shown.filter(s => s.kind === 'error').at(-1).msg, /takes an \.html file/);
+  delete vscode.settings.command;
+
+  // A linked report's page asks for its HTML file: in an editor, if it is one that exists.
+  await lastPanel().panel.receive({ wr: 'open-file', path: page });
+  assert.equal(vscode.shown.filter(s => s.kind === 'document').at(-1).file, page);
+  const docs = () => vscode.shown.filter(s => s.kind === 'document').length;
+  const nDocs = docs();
+  for (const p of [path.join(project, 'bench', 'none.html'), path.join(project, 'planning', 'todo', 'a.toml'), 'bench/out.html', 42]) {
+    await lastPanel().panel.receive({ wr: 'open-file', path: p });
+  }
+  assert.equal(docs(), nDocs, 'nothing but an existing .html file by its absolute path');
 
   // The update check reads the service's answer, and says what it found.
   vscode.answers.push({ kind: 'info', value: undefined });

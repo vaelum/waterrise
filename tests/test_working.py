@@ -1,4 +1,4 @@
-"""Which plans an agent is working now: the work-plan MCP server's heartbeats,
+"""Which plans an agent is working now: the waterrise MCP server's heartbeats,
 read by the service for the pages (waterrise/working.py; amos, 2026-12-05)."""
 
 import json

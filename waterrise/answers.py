@@ -15,9 +15,11 @@ too. Agents read it through `status` and `gate`, never by hand.
       "approvals": {"<local>": {"verdict": "approved" | "disapproved", "note": "",
                                 "at": "…", "sha256": "…", "snapshot": {...}}},
       "plan_approval": {"verdict": …, "note": "", "at": "…", "sha256": "…", "snapshot": [...]},
-      "comments":  [{"id": "c1", "on": "<local or ''>", "text": "…", "at": "…",
+      "comments":  [{"id": "c1", "on": "<local or ''>", "text": "…", "at": "…", "files"?: [...],
                      "anchor"?: {"selector": "…", "text": "…", "tag": "…"},
-                     "replies": [{"by": "agent" | "user", "text": "…", "at": "…", "done"?: true}],
+                     "replies": [{"by": "agent" | "user", "text": "…", "at": "…", "done"?: true,
+                                  "ask"?: {"options": ["…", …], "multiple": false},
+                                  "picked"?: [0], "question"?: 1, "files"?: [...]}],
                      "resolved"?: {"at": "…", "by": "user" | "migrated"}}],
       "threads":   2,
 
@@ -27,6 +29,14 @@ the page; the agent's `resolve` is a reply marked `done`. It waits on the agent
 while the last message is the user's. `threads` says the file is in this form:
 an older file is read as if it were (`_as_threads`), and written so the next
 time it changes.
+
+An agent's reply may `ask` a question with options; the user's answer is their
+next message, with `picked` (the options' indexes) and `question` (the index
+in `replies` of the question it answers). Any message of the user's after a
+question answers it, a pick or their own words.
+
+A message may have `files`: what the user attached to it, kept on this machine
+only (attachments.py).
 
 A comment on a report may have an `anchor`: the element of its document the
 user clicked, as a CSS selector, the start of its text and its tag.
@@ -101,7 +111,59 @@ def _as_threads(data: dict) -> None:
 def messages(c: dict) -> list[dict]:
     """A thread's messages in order: the user's first, then the replies."""
     first = {"by": "user", "text": str(c.get("text") or ""), "at": str(c.get("at") or "")}
+    if c.get("files"):
+        first["files"] = c["files"]
     return [first] + [r for r in (c.get("replies") or []) if isinstance(r, dict)]
+
+
+ASK_MAX = 8  # options in one question
+
+
+def ask_line(m: dict) -> str:
+    """An agent's question with options, as the end of its line in `status`:
+    " [options: A | B]", or "" for any other message."""
+    ask = m.get("ask") if isinstance(m, dict) else None
+    if not isinstance(ask, dict) or not isinstance(ask.get("options"), list):
+        return ""
+    kind = "pick any of" if ask.get("multiple") else "options"
+    return f" [{kind}: " + " | ".join(str(o) for o in ask["options"]) + "]"
+
+
+def open_question(c: dict) -> tuple[int, dict] | None:
+    """The agent's question with options that the user has not answered yet:
+    its index in `replies` and its `ask`. A question is answered by any message
+    of the user's after it, a pick or their own words; only the last one asked
+    can be open."""
+    replies = [r for r in (c.get("replies") or []) if isinstance(r, dict)]
+    for i in range(len(replies) - 1, -1, -1):
+        r = replies[i]
+        if r.get("by") == "user":
+            return None
+        ask = r.get("ask")
+        if r.get("by", "agent") == "agent" and isinstance(ask, dict) and isinstance(ask.get("options"), list):
+            return i, ask
+    return None
+
+
+def pick_message(c: dict, pick, extra: str = "") -> dict:
+    """The user's answer to the thread's open question: their next message,
+    naming the options picked. Raises ValueError on a pick that does not fit."""
+    q = open_question(c)
+    if q is None:
+        raise ValueError("this thread has no open question")
+    i, ask = q
+    options = ask["options"]
+    if not isinstance(pick, list) or not pick or not all(isinstance(n, int) and not isinstance(n, bool) for n in pick):
+        raise ValueError("pick must be a list of option numbers")
+    if len(set(pick)) != len(pick) or any(n < 0 or n >= len(options) for n in pick):
+        raise ValueError("pick names an option the question does not have")
+    if len(pick) > 1 and not ask.get("multiple"):
+        raise ValueError("this question takes one option")
+    pick = sorted(pick)
+    text = "Picked: " + ", ".join(str(options[n]) for n in pick)
+    if extra.strip():
+        text += "\n\n" + extra.strip()
+    return {"by": "user", "text": text, "at": now(), "picked": pick, "question": i}
 
 
 def waits_on(c: dict) -> str | None:

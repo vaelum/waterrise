@@ -1,4 +1,4 @@
-"""work-plan: an MCP server that lets an agent keep working a plan to the end.
+"""waterrise: an MCP server that lets an agent keep working a plan to the end.
 
 The problem it solves: an agent working a plan in `planning/` stops at every
 point that needs the user (a decision, an approval, a comment to answer, a step of
@@ -154,7 +154,7 @@ def _find_in(planning: Path, item_id: str) -> bool:
     """Is the item in this folder alone? `_find_in_project` also looks in the project's worktree folder."""
     if not planning.is_dir():
         return False
-    for folder in ("draft", "todo", "in-progress", "done", "notes"):
+    for folder in ("draft", "todo", "in-progress", "done", "notes", "reports"):
         for f in (planning / folder).glob("*.toml"):
             if item_id in f.read_text(encoding="utf-8", errors="replace") and _item_id(f) == item_id:
                 return True
@@ -301,6 +301,19 @@ class Assessment:
         return out
 
 
+COMMENT_WORK = ("comment", "report-comment")
+
+
+def assess_comments(st: dict) -> Assessment:
+    """Only the comments (the `work_comments` prompt, p-ztka5f s3-2): the
+    threads where the user had the last word, on the item and, for a plan, on
+    its reports. Steps, answers, moves, a pause and done/ do not count."""
+    agent = [f"{x['what']} {x.get('local') or ''}: {x.get('text', '')}".replace(" :", ":")
+             for x in st.get("for_agent", []) if x.get("what") in COMMENT_WORK]
+    return Assessment("work" if agent else "waiting", agent,
+                      [] if agent else ["no comment waits on you: the user comments in the page"])
+
+
 def assess(st: dict) -> Assessment:
     """Whether the agent has something to do now, from one item's status.
 
@@ -436,10 +449,10 @@ def stamp(plan: Plan, st: dict) -> tuple:
     return tuple(out)
 
 
-def tool_status(spec: str, cwd: Path | None) -> str:
+def tool_status(spec: str, cwd: Path | None, only: str | None = None) -> str:
     plan = resolve(spec, cwd)
     st = status(plan)
-    a = assess(st)
+    a = assess_comments(st) if only == "comments" else assess(st)
     head = {"work": "WORK: there is something for you to do now.",
             "waiting": "WAITING: everything left waits on the user; call wait_for_plan.",
             "paused": "PAUSED: the user paused this plan in its page. Finish the step you are on, if any, "
@@ -466,10 +479,13 @@ def _beat(plan: Plan, verdict: str, state: str, st: dict | None = None) -> None:
 
 def tool_wait(spec: str, cwd: Path | None, minutes: float | None,
               cancelled=lambda: False, progress=lambda done, total: None,
-              poll: float | None = None, clock=time.monotonic, sleep=time.sleep) -> str:
+              poll: float | None = None, clock=time.monotonic, sleep=time.sleep,
+              only: str | None = None) -> str:
     plan = resolve(spec, cwd)
     minutes = DEFAULT_WAIT_MINUTES if minutes is None else max(0.0, min(float(minutes), MAX_WAIT_MINUTES))
     poll = POLL_SECONDS if poll is None else poll
+    if only == "comments":
+        return _wait_comments(plan, minutes, poll, cancelled, progress, clock, sleep)
     st = status(plan)
     a = assess(st)
     _beat(plan, a.verdict, "waiting" if a.verdict in ("waiting", "paused") else "working", st)
@@ -521,3 +537,42 @@ def tool_wait(spec: str, cwd: Path | None, minutes: float | None,
                             "Look, then wait again.")
     return describe(plan, st, a, url,
                     f"NOTHING YET after {minutes:g} min: still waiting on the user. Call wait_for_plan again.")
+
+
+def _wait_comments(plan: Plan, minutes: float, poll: float, cancelled, progress, clock, sleep) -> str:
+    """wait_for_plan with only = "comments": returns on a comment waiting on the
+    agent, and on nothing else (answers, ticks, approvals, a pause)."""
+    st = status(plan)
+    a = assess_comments(st)
+    _beat(plan, "work", "working" if a.verdict == "work" else "waiting", st)
+    url = page_url(plan)
+    if a.verdict == "work":
+        return describe(plan, st, a, url, "NOT WAITING: a comment waits on you; answer it, then wait.")
+    start = clock()
+    deadline = start + minutes * 60
+    quick = min(QUICK_SECONDS, poll) if poll > 0 else 0.0
+    seen, asked = stamp(plan, st), clock()
+    failures = 0
+    while clock() < deadline:
+        if cancelled():
+            return "CANCELLED: the wait was cancelled by the client."
+        sleep(min(quick or poll, max(0.0, deadline - clock())))
+        now = stamp(plan, st)
+        if now == seen and clock() - asked < poll and clock() < deadline:
+            continue
+        seen, asked = now, clock()
+        progress(clock() - start, minutes * 60)
+        try:
+            st = status(plan)
+            failures = 0
+        except PlanError as e:
+            failures += 1
+            if failures >= 3:
+                return f"ERROR: planning status keeps failing for {plan.label}:\n{e}"
+            continue
+        a = assess_comments(st)
+        _beat(plan, "work", "working" if a.verdict == "work" else "waiting", st)
+        if a.verdict == "work":
+            return describe(plan, st, a, url, "NEW COMMENT: the user commented in the page; answer it.")
+    return describe(plan, st, a, url,
+                    f"NOTHING YET after {minutes:g} min: no new comment. Call wait_for_plan again.")

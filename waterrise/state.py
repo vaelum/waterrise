@@ -11,6 +11,7 @@ import re
 from dataclasses import dataclass, field
 
 from . import answers as answers_mod
+from . import attachments as attachments_mod
 from .folder import Item
 from .types import ID_RE, jsonable, plan_hash, plan_snapshot, step_hash, step_snapshot
 
@@ -331,6 +332,19 @@ def plan_approval_due(item: Item, ans: dict, required: bool) -> bool:
     return not plan_approval(item, ans).ok
 
 
+def _report_file(item: Item) -> str:
+    """For a comment on a report: the file to change, " [file: …]". A linked
+    report's is its source on disk (p-ztka5f s2-4), a stored one's the
+    document beside its sidecar. Worked out only when a comment waits."""
+    if item.kind != "report":
+        return ""
+    from . import check as check_mod
+    if "source" in item.data:
+        path, why = check_mod.linked_source(item)
+        return f" [linked file: {path}]" if path is not None else f" [linked file refused: {why}]"
+    return f" [file: {check_mod.report_document(item)}]"
+
+
 def summarize(item: Item, ans: dict, *, plan_approval_required: bool = True,
               ids: dict | None = None) -> Summary:
     s = Summary(item=item, answers=ans)
@@ -403,11 +417,11 @@ def summarize(item: Item, ans: dict, *, plan_approval_required: bool = True,
         if answers_mod.waits_on(c) != "agent":
             continue
         msgs = answers_mod.messages(c)
-        text = str(c.get("text", ""))
+        text = str(c.get("text", "")) + attachments_mod.line(item.id, msgs[0])
         if len(msgs) > 1:
-            text += f" (now: {msgs[-1].get('text', '')})"
+            text += f" (now: {msgs[-1].get('text', '')}{attachments_mod.line(item.id, msgs[-1])})"
         on = answers_mod.comment_target(c)
-        s.for_agent.append(("comment", str(c.get("id", "")), (f"on {on}: " if on else "") + text))
+        s.for_agent.append(("comment", str(c.get("id", "")), (f"on {on}: " if on else "") + text + _report_file(item)))
 
     if item.kind == "review":
         for f in item.findings():

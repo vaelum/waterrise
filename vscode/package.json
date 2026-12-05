@@ -104,6 +104,12 @@
         "icon": "$(file-code)"
       },
       {
+        "command": "waterrise.openHtml",
+        "title": "Open in waterrise",
+        "category": "waterrise",
+        "icon": "$(comment-discussion)"
+      },
+      {
         "command": "waterrise.onlyHere",
         "title": "Only This Folder's Projects",
         "category": "waterrise",
@@ -251,6 +257,27 @@
           "group": "navigation@1"
         }
       ],
+      "explorer/context": [
+        {
+          "command": "waterrise.openHtml",
+          "when": "resourceScheme == file && resourceExtname =~ /^\\.html?$/i",
+          "group": "navigation@90"
+        }
+      ],
+      "editor/title/context": [
+        {
+          "command": "waterrise.openHtml",
+          "when": "resourceScheme == file && resourceExtname =~ /^\\.html?$/i",
+          "group": "1_open@90"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "waterrise.openHtml",
+          "when": "resourceScheme == file && resourceExtname =~ /^\\.html?$/i",
+          "group": "navigation@90"
+        }
+      ],
       "view/item/context": [
         {
           "command": "waterrise.openFile",
@@ -314,6 +341,10 @@
         }
       ],
       "commandPalette": [
+        {
+          "command": "waterrise.openHtml",
+          "when": "resourceScheme == file && resourceExtname =~ /^\\.html?$/i"
+        },
         {
           "command": "waterrise.open",
           "when": "false"

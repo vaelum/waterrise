@@ -47,15 +47,23 @@ to install from the Extensions view (… → Install from VSIX).
   does not answer), *Show the service's log*, *Add this workspace's plans* when
   a folder has plans waterrise does not know, and the overview in the browser.
 - **Start work plan**, in the header of a plan's page in its tab (not in the
-  browser): a new Claude Code tab with `/mcp__work-plan__work_plan <id>`
+  browser): a new Claude Code tab with `/waterrise-work-plan <id>`
   typed in; press Enter there to start. Without the Claude Code extension the
-  prompt is copied to paste where you work.
+  prompt is copied to paste where you work. While an agent works the plan, the
+  header shows that instead, and nothing offers to start it again.
+- **Copy** on a code block and a right click on an id copy through the
+  extension: the tab's frame has no clipboard of its own.
 - **Open This Folder's Project**: the status bar's button, and a command. One
   project here opens its page; several, a pick; none, the overview (and the
   offer to add a folder's `planning/` that waterrise does not know).
 - **Open a Plan…**: every plan of every project in one searchable pick, by
   title, id or project.
 - **Open the Overview**: the index page, in a tab.
+- **Open in waterrise**, in the menu of an `.html` file in the explorer, an
+  editor's tab or the editor: runs `waterrise open <file>`, which finds or makes
+  the file's linked report, and opens the report's page in a tab, commentable.
+  When the file is in no project, or in a linked worktree, the command's message
+  is the error. A linked report's page, in its tab, opens its file in the editor.
 
 The view follows the service's change stream, as the pages do.
 

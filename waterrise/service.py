@@ -14,7 +14,13 @@ Pages (one shell, rendered by app.js):
     /r/<slug>/<id>/report.html
                            a report's document, for the frame on its page: its
                            own scripts run, with an opaque origin and nothing
-                           remote, so it cannot reach this service or the token
+                           remote, so it cannot reach this service or the token.
+                           A linked report's is sent on to /a/<its file name>
+    /r/<slug>/<id>/a/<path>
+                           a linked report's folder (its `source`'s, and below):
+                           the document itself, with the picker, and the files
+                           it loads, read-only; nothing above that folder, no
+                           dot-file, nothing a symlink leads out to
 
 API (JSON):
 
@@ -94,9 +100,10 @@ import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 from . import answers as answers_mod
+from . import attachments as attachments_mod
 from . import central, context, dirs, layout, lock
 from . import check as check_mod
 from . import folder as folder_mod
@@ -134,6 +141,50 @@ REPORT_CSP = ("sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inl
               "base-uri 'none'; form-action 'none'; frame-ancestors 'self' vscode-webview: vscode-file:")
 # A comment's id in its thread's address: c1, c2, …
 ID_LOCAL_COMMENT = re.compile(r"^c[0-9]{1,6}$")
+
+
+def linked_csp(prefix: str) -> str:
+    """REPORT_CSP for a linked report (assets = folder, p-ztka5f): its
+    scripts, styles, images, fonts and media may also come from its own folder,
+    `prefix` (http://host/r/<slug>/<id>/a/), and from nowhere else. The origin
+    is spelled out: in a sandboxed document 'self' is not this service."""
+    return (f"sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' {prefix}; "
+            f"style-src 'unsafe-inline' {prefix}; img-src data: blob: {prefix}; font-src data: {prefix}; "
+            f"media-src data: blob: {prefix}; "
+            "base-uri 'none'; form-action 'none'; frame-ancestors 'self' vscode-webview: vscode-file:")
+
+
+def report_doc(f: folder_mod.Folder, it: folder_mod.Item) -> tuple[Path | None, str | None]:
+    """A report's document as the service may read it: (the file, None), or
+    (None, why not): a stored one outside reports/ or missing, a linked one
+    whose source is refused (check.linked_source) or missing."""
+    if "source" in it.data:
+        doc, why = check_mod.linked_source(it, f)
+        if doc is None:
+            return None, why or "its source is refused"
+        if not doc.is_file():
+            return None, f"its source {it.data.get('source')} does not exist"
+        return doc, None
+    doc = check_mod.report_document(it, f).resolve()
+    if not doc.is_relative_to(it.path.parent.resolve()):
+        return None, f"file = {it.data.get('file')!r} is outside {REPORTS_FOLDER}/"
+    if not doc.is_file():
+        return None, f"its document {doc.name} does not exist"
+    return doc, None
+
+
+def report_fields(f: folder_mod.Folder, it: folder_mod.Item) -> dict:
+    """What a report's entry says of its document, in the item view and in a
+    plan's list of reports alike: `linked` (a `source` in the project, not a
+    file beside the sidecar), `source` as written, `source_path` (resolved,
+    or null when refused), and `document_problem`: null, or why there is
+    nothing to show (missing, or a source that is refused)."""
+    linked = "source" in it.data
+    src = it.data.get("source") if linked else None
+    path = check_mod.linked_source(it, f)[0] if linked else None
+    _, problem = report_doc(f, it)
+    return {"linked": linked, "source": src if isinstance(src, str) else None,
+            "source_path": str(path) if path is not None else None, "document_problem": problem}
 
 
 def with_picker(html: bytes) -> bytes:
@@ -579,6 +630,9 @@ def repo_view(entry: dict, *, deep: bool = True) -> dict:
         ans = f.answers(it.id)
         s = summarize(it, ans, plan_approval_required=f.plan_approval, ids=ids).as_json()
         s["rank"] = folder_mod.rank(ans, it.folder)
+        if it.kind == "report" and isinstance(it.data.get("source"), str):
+            # A linked report (p-ztka5f s2-4): its card says so, and names the file.
+            s["linked"], s["source"] = True, it.data["source"]
         if known is not None:
             s["worktree"] = worktrees_mod.where(root, f.assignment(it.id), known)
             s["home"] = _home_view(it.home, known)
@@ -604,7 +658,7 @@ def repo_view(entry: dict, *, deep: bool = True) -> dict:
         items.append(s)
         if s["for_user"]:
             waiting.append({"id": it.id, "title": it.title, "for_user": s["for_user"]})
-    # An agent on a plan now (working.py): from the work-plan MCP server's heartbeats.
+    # An agent on a plan now (working.py): from the waterrise MCP server's heartbeats.
     on = working_mod.for_repo(entry["path"], [s.get("id") for s in items if s.get("id")], working_mod.read())
     for s in items:
         if s.get("id") in on:
@@ -679,7 +733,8 @@ def plan_reports(f: folder_mod.Folder, plan: folder_mod.Item) -> list[dict]:
                  "file": r.rel, "broken": not r.parsed}
         if r.parsed:
             entry |= {"title": r.title, "summary": r.data.get("summary", ""),
-                      "updated": jsonable(r.data.get("updated")), "state": r.data.get("state", "finished")}
+                      "updated": jsonable(r.data.get("updated")), "state": r.data.get("state", "finished"),
+                      **report_fields(f, r)}
         else:
             entry |= {"title": _raw(r.text, "title") or r.name,
                       "problem": next((p.message for p in r.problems), "cannot be read")}
@@ -730,6 +785,58 @@ def timeline(it: folder_mod.Item, notes: list[dict]) -> tuple[list[dict], int]:
     return rows[:TIMELINE], max(0, len(rows) - TIMELINE)
 
 
+# A user step's `run`, started by its ▶ Run (p-ztka5f s1-7, decision
+# `run-where` = service): (main checkout, item id, step) -> its process.
+RUNS: dict[tuple[str, str, str], subprocess.Popen | None] = {}
+RUNS_LOCK = threading.Lock()
+STOPPED: set[tuple[str, str, str]] = set()
+
+
+def _own_group() -> dict:
+    """A run starts its own process group, so Stop ends what it started too."""
+    if os.name == "nt":
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    return {"start_new_session": True}
+
+
+def _stop(proc: subprocess.Popen) -> None:
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], stdin=subprocess.DEVNULL, capture_output=True, **hidden())
+        else:
+            os.killpg(proc.pid, signal.SIGTERM)
+    except (OSError, ProcessLookupError):
+        proc.terminate()
+
+
+def _run_key(entry: dict, item_id: str, step: str) -> tuple[str, str, str]:
+    return (str(Path(entry["path"])), item_id, step)
+
+
+def running_steps(entry: dict, item_id: str) -> list[str]:
+    with RUNS_LOCK:
+        return sorted(k[2] for k in RUNS if k[:2] == (str(Path(entry["path"])), item_id))
+
+
+def shell_argv(command: str) -> list[str]:
+    """A step's `run` as the shell runs it: bash as a login shell, so the
+    user's PATH is there (the service may have started with less), else sh;
+    on Windows cmd."""
+    if os.name == "nt":
+        return ["cmd", "/d", "/s", "/c", command]
+    import shutil
+    bash = shutil.which("bash")
+    return [bash, "-lc", command] if bash else ["/bin/sh", "-c", command]
+
+
+def run_views(entry: dict, it: folder_mod.Item) -> dict:
+    """Each user step with a `run`: the hash the page sends back with ▶ Run, so
+    only the command it shows runs, and whether it runs now."""
+    now = set(running_steps(entry, it.id))
+    return {s["id"]: {"sha256": step_hash(s), "running": s["id"] in now}
+            for s in it.steps() if s.get("by") == "user" and isinstance(s.get("run"), str) and s.get("id")}
+
+
 def item_view(entry: dict, item_id: str) -> dict | None:
     key = _view_key(entry)
     f = _folder_view(entry, key)
@@ -761,11 +868,17 @@ def item_view(entry: dict, item_id: str) -> dict | None:
         view["worktrees"] = [w.name for w in known if w.assignable]
         view["reports"] = plan_reports(f, it)
         view["protocols"] = protocol_mod.summaries(f.root, it.id)
+        view["runs"] = run_views(entry, it)
         view["timeline"], view["timeline_older"] = timeline(it, protocol_mod.notes(f.root, it.id))
     if it.kind == "report":
-        doc = check_mod.report_document(it)
-        version = int(doc.stat().st_mtime) if doc.is_file() else 0
-        view["document"] = f"/r/{entry['slug']}/{it.id}/report.html?v={version}"
+        doc, _ = report_doc(f, it)
+        version = int(doc.stat().st_mtime) if doc is not None else 0
+        view |= report_fields(f, it)
+        # A linked one is framed inside its asset route, so that the relative
+        # URLs in it (style.css, img/a.png) are its folder's files.
+        view["document"] = (f"/r/{entry['slug']}/{it.id}/a/{quote(doc.name)}?v={version}"
+                            if view["linked"] and doc is not None
+                            else f"/r/{entry['slug']}/{it.id}/report.html?v={version}")
         about = str(it.data.get("about") or "").split("/")[0]
         target = f.get(about) if about else None
         view["about"] = {"id": target.id, "title": target.title} if target else None
@@ -908,11 +1021,44 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             self._error(400, "bad Content-Length")
             return None
-        if length > MAX_BODY:
+        # An attachment's upload is its raw bytes, and may be larger (p-ztka5f s1-4).
+        most = attachments_mod.MAX_SIZE if self._is_upload() else MAX_BODY
+        if length > most:
             self.close_connection = True
             self._error(413, "body too large")
             return None
         return self.rfile.read(length) if length > 0 else b""
+
+    def _is_upload(self) -> bool:
+        parts = self._route()
+        return self.command == "POST" and len(parts) == 5 and parts[:2] == ["api", "r"] and parts[3] == "upload"
+
+    def _upload(self, entry: dict, item_id: str) -> None:
+        """One file for a message the user is writing: kept in the state folder,
+        its stored name returned; the message then names it."""
+        if not ID_RE.match(item_id):
+            return self._error(404, "no such item")
+        if _folder(entry).get(item_id) is None:
+            return self._error(404, "no such item")
+        name = unquote(self.headers.get("X-Filename") or "")
+        try:
+            stored = attachments_mod.store(item_id, name, self._raw or b"")
+        except ValueError as e:
+            return self._error(400, str(e))
+        return self._json(200, {"file": stored, "name": name or stored.split("-", 1)[1]})
+
+    def _attachment(self, item_id: str, stored: str) -> None:
+        """A comment's attached file. Only the plain image types are shown
+        inline; everything else is a download, never rendered on this origin."""
+        p = attachments_mod.path(item_id, stored) if ID_RE.match(item_id) else None
+        if p is None or not p.is_file():
+            return self._error(404, "no such file")
+        ctype = attachments_mod.guess_type(stored)
+        inline = ctype in attachments_mod.INLINE_IMAGES
+        name = stored.split("-", 1)[1]
+        return self._send(200, p.read_bytes(), ctype if inline else "application/octet-stream",
+                          {"Content-Security-Policy": "default-src 'none'; sandbox",
+                           "Content-Disposition": ("inline" if inline else "attachment") + f'; filename="{name}"'})
 
     def _body(self) -> dict | None:
         try:
@@ -958,6 +1104,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._file(parts[1], parts[3:], raw=True)
         if parts[0] == "r" and len(parts) == 4 and parts[3] == "report.html" and ID_RE.match(parts[2]):
             return self._report(parts[1], parts[2])
+        if parts[0] == "r" and len(parts) >= 5 and parts[3] == "a" and ID_RE.match(parts[2]):
+            return self._linked(parts[1], parts[2], parts[4:])
         if parts[0] != "api":
             return self._error(404, "not found")
         api = parts[1:]
@@ -977,6 +1125,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error(404, "no such repository")
             if len(api) == 2:
                 return self._json(200, repo_view(entry))
+            if len(api) == 5 and api[2] == "file":
+                return self._attachment(api[3], api[4])
             if len(api) == 4 and api[2] == "item":
                 if not ID_RE.match(api[3]):
                     return self._error(404, "no such item")
@@ -993,11 +1143,20 @@ class Handler(BaseHTTPRequestHandler):
                     reports = f / REPORTS_FOLDER
                     protocols = f / PROTOCOLS_FOLDER / it.id
                     paths += [reports, *sorted(reports.glob("*.toml")), protocols, *sorted(protocols.glob("*.md"))]
+                    # A linked report's source, made or removed, is in the list too.
+                    paths += [check_mod.report_document(r, fold) for r in fold.items
+                              if r.kind == "report" and r.parsed and "source" in r.data]
+                if it.kind == "report":
+                    paths.append(check_mod.report_document(it, fold))
                 tag = _etag(*paths)
                 # An agent starting, stopping or waiting on it changes no file here.
                 on = working_mod.for_repo(entry["path"], [it.id], working_mod.read()).get(it.id)
                 if on:
                     tag = tag[:-1] + "-" + on["state"] + '"'
+                # Nor does a step's ▶ Run starting or ending.
+                runs = running_steps(entry, it.id)
+                if runs:
+                    tag = tag[:-1] + "-run-" + "-".join(runs) + '"'
                 if self.headers.get("If-None-Match") == tag:
                     return self._send(304, extra={"ETag": tag})
                 view = item_view(entry, api[3])
@@ -1102,12 +1261,59 @@ class Handler(BaseHTTPRequestHandler):
         it = f.get(item_id)
         if it is None or it.kind != "report":
             return self._error(404, "no such report")
-        doc = check_mod.report_document(it).resolve()
-        if not doc.is_relative_to(it.path.parent.resolve()) or not doc.is_file():
-            return self._error(404, "the report's document is missing")
+        doc, why = report_doc(f, it)
+        if doc is None:
+            return self._error(404, why or "the report's document is missing")
+        if "source" in it.data:
+            # Framed from inside its folder's route, where its relative URLs work.
+            query = urlsplit(self.path).query
+            return self._send(302, extra={"Location": f"/r/{slug}/{item_id}/a/{quote(doc.name)}"
+                                                      + (f"?{query}" if query else "")})
         return self._send(200, with_picker(doc.read_bytes()), "text/html; charset=utf-8",
                           {"Content-Security-Policy": REPORT_CSP, "Referrer-Policy": "no-referrer",
                            "Cache-Control": "no-store"})
+
+    def _linked(self, slug: str, item_id: str, rel: list[str]) -> None:
+        """A linked report's folder (assets = folder, p-ztka5f): its document,
+        with the picker, and the files it loads from its folder and below.
+        Every part is a plain name: no `..` or `.` (encoded or not, the route
+        is unquoted first), no dot-file, no separator inside one; what it
+        resolves to, symlinks followed, must still be in that folder."""
+        entry = self.registry.by_slug(slug)
+        if entry is None:
+            return self._error(404, "no such repository")
+        f = _folder(entry)
+        it = f.get(item_id)
+        if it is None or it.kind != "report" or "source" not in it.data:
+            return self._error(404, "no such linked report")
+        doc, why = report_doc(f, it)
+        if doc is None:
+            return self._error(404, why or "the report's source is missing")
+        for part in rel:
+            if (not part or part.startswith(".") or "/" in part or "\\" in part or "\0" in part
+                    or Path(part).is_absolute() or Path(part).drive):
+                return self._error(404, "no such file")
+        top = doc.parent
+        try:
+            target = top.joinpath(*rel).resolve()
+        except (OSError, RuntimeError):
+            return self._error(404, "no such file")
+        if not target.is_relative_to(top) or not target.is_file():
+            return self._error(404, "no such file")
+        host = self.headers.get("Host") or f"127.0.0.1:{self.port}"     # _host_ok: one of ours
+        csp = linked_csp(f"http://{host}/r/{quote(slug)}/{item_id}/a/")
+        headers = {"Content-Security-Policy": csp, "Referrer-Policy": "no-referrer", "Cache-Control": "no-store"}
+        if target == doc:
+            return self._send(200, with_picker(doc.read_bytes()), "text/html; charset=utf-8", headers)
+        # A font or a module script from the sandboxed frame (origin "null") is
+        # a CORS request; it alone is let read, not a fetch() from anywhere.
+        if (self.headers.get("Origin") == "null"
+                and self.headers.get("Sec-Fetch-Dest") in ("font", "script", "style")):
+            headers["Access-Control-Allow-Origin"] = "null"
+        ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype in ("application/javascript", "image/svg+xml"):
+            ctype += "; charset=utf-8"
+        return self._send(200, target.read_bytes(), ctype, headers)
 
     def _file(self, slug: str, rel: list[str], *, raw: bool) -> None:
         entry = self.registry.by_slug(slug)
@@ -1234,6 +1440,8 @@ class Handler(BaseHTTPRequestHandler):
             entry = self.registry.by_slug(api[1])
             if entry is None:
                 return self._error(404, "no such repository")
+            if api[2] == "upload" and method == "POST" and len(api) == 4:
+                return self._upload(entry, api[3])
             body = self._body()
             if body is None:
                 return None
@@ -1317,6 +1525,36 @@ class Handler(BaseHTTPRequestHandler):
                 answers_mod.update(f.answers_path(iid), iid, change)
         return self._json(200, {"moved": True, "folder": to, "file": target.relative_to(it.home.planning if it.home else f.root).as_posix()})
 
+    def _run_step(self, entry: dict, f: folder_mod.Folder, it: folder_mod.Item, local: str,
+                  method: str, body: dict) -> None:
+        """▶ Run on a user step (POST, with the step's hash as the page drew it)
+        and Stop (DELETE)."""
+        step = next((s for s in it.steps() if s.get("id") == local), None)
+        if step is None:
+            return self._error(404, "no such step")
+        key = _run_key(entry, it.id, local)
+        if method == "DELETE":
+            with RUNS_LOCK:
+                proc = RUNS.get(key)
+            if proc is None:
+                return self._error(409, "it is not running")
+            with RUNS_LOCK:
+                STOPPED.add(key)
+            _stop(proc)
+            return self._json(200, {"stopping": True})
+        if step.get("by") != "user":
+            return self._error(409, "only a user step is run from the page")
+        if not isinstance(step.get("run"), str) or not step["run"].strip():
+            return self._error(409, "this step has no command to run")
+        if body.get("sha256") != step_hash(step):
+            return self._error(409, "the step changed since the page showed it: reload and look again")
+        with RUNS_LOCK:
+            if key in RUNS:
+                return self._error(409, "it is running already")
+            RUNS[key] = None        # taken, until its process has started
+        _start_run(entry, f, it, step)
+        return self._json(200, {"running": True})
+
     def _item_write(self, entry: dict, method: str, what: str, item_id: str, local: str | None,
                     body: dict) -> None:
         f = _folder(entry)
@@ -1324,6 +1562,9 @@ class Handler(BaseHTTPRequestHandler):
         if it is None:
             return self._error(404, "no such item")
         path = f.answers_path(it.id)
+
+        if what == "run" and local and method in ("POST", "DELETE"):
+            return self._run_step(entry, f, it, local, method, body)
 
         if what == "worktree" and method == "PUT" and local is None:
             name = body.get("name")
@@ -1435,9 +1676,24 @@ class Handler(BaseHTTPRequestHandler):
             # reopens a resolved thread, or resolving and reopening it.
             if not ID_LOCAL_COMMENT.match(local):
                 return self._error(404, "no such comment")
-            if method == "POST":
+            pick = body.get("pick") if method == "POST" else None
+            if method == "POST" and pick is not None:
+                # The user's pick in the agent's question with options (p-ztka5f s1-5).
+                text = body.get("text") or ""
+                if not isinstance(text, str):
+                    return self._error(400, "text must be a string")
+                c0 = next((c for c in f.answers(it.id).get("comments", []) if c.get("id") == local), None)
+                try:
+                    answers_mod.pick_message(c0 or {}, pick, text)
+                except ValueError as e:
+                    return self._error(409 if "no open question" in str(e) else 400, str(e))
+            elif method == "POST":
                 text = body.get("text")
-                if not isinstance(text, str) or not text.strip():
+                try:
+                    files = attachments_mod.record(it.id, body.get("files"), body.get("names"))
+                except ValueError as e:
+                    return self._error(400, str(e))
+                if not isinstance(text, str) or not (text.strip() or files):
                     return self._error(400, "a reply needs text")
             elif method == "PUT":
                 if not isinstance(body.get("resolved"), bool):
@@ -1451,8 +1707,19 @@ class Handler(BaseHTTPRequestHandler):
                 if c is None:
                     return
                 found["c"] = c
-                if method == "POST":
-                    c.setdefault("replies", []).append({"by": "user", "text": text.strip(), "at": answers_mod.now()})
+                if method == "POST" and pick is not None:
+                    try:  # again under the lock: another tab may have answered it since
+                        msg = answers_mod.pick_message(c, pick, text)
+                    except ValueError:
+                        found["late"] = True
+                        return
+                    c.setdefault("replies", []).append(msg)
+                    c.pop("resolved", None)
+                elif method == "POST":
+                    msg = {"by": "user", "text": text.strip(), "at": answers_mod.now()}
+                    if files:
+                        msg["files"] = files
+                    c.setdefault("replies", []).append(msg)
                     c.pop("resolved", None)
                 elif body["resolved"]:
                     c["resolved"] = {"at": answers_mod.now(), "by": "user"}
@@ -1461,6 +1728,8 @@ class Handler(BaseHTTPRequestHandler):
             if not any(c.get("id") == local for c in f.answers(it.id).get("comments", [])):
                 return self._error(404, "no such comment")
             answers_mod.update(path, it.id, change)
+            if found.get("late"):
+                return self._error(409, "this question was answered already")
             c = found.get("c") or {}
             return self._json(200, {"id": local, "resolved": bool(c.get("resolved")),
                                     "waits_on": answers_mod.waits_on(c) if c else None})
@@ -1470,7 +1739,11 @@ class Handler(BaseHTTPRequestHandler):
             text = (body.get("text") or "").strip()
             if not isinstance(on, str) or (on and on not in it.locals()):
                 return self._error(400, "on must be empty or a local id of this item")
-            if not text:
+            try:
+                files = attachments_mod.record(it.id, body.get("files"), body.get("names"))
+            except ValueError as e:
+                return self._error(400, str(e))
+            if not text and not files:
                 return self._error(400, "a comment needs text")
             anchor = body.get("anchor")
             if anchor is not None:
@@ -1483,6 +1756,8 @@ class Handler(BaseHTTPRequestHandler):
                 cid = answers_mod.next_comment_id(d)
                 created["id"] = cid
                 entry = {"id": cid, "on": on, "text": text, "at": answers_mod.now()}
+                if files:
+                    entry["files"] = files
                 if anchor:
                     entry["anchor"] = anchor
                 d.setdefault("comments", []).append(entry)
@@ -1490,6 +1765,39 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"id": created["id"]})
 
         return self._error(404, "not found")
+
+
+def _start_run(entry: dict, f: folder_mod.Folder, it: folder_mod.Item, step: dict) -> None:
+    """Run a user step's command in the background, into its protocol."""
+    key = _run_key(entry, it.id, step["id"])
+    checkout = it.home.checkout if it.home else Path(entry["path"])
+    proto = protocol_mod.Protocol(f.root, it.id, step["id"])
+    command = str(step["run"])
+
+    def started(proc: subprocess.Popen) -> None:
+        with RUNS_LOCK:
+            RUNS[key] = proc
+
+    def work() -> None:
+        try:
+            proto.note(f"▶ Run in the page, in {checkout}")
+            proto.run(shell_argv(command), echo=False, shown=command, cwd=checkout,
+                      stdin=subprocess.DEVNULL, started=started, popen=_own_group())
+        except Exception as e:  # noqa: BLE001 - said in the protocol, never lost
+            proto.note(f"the run failed: {e}")
+        finally:
+            with RUNS_LOCK:
+                RUNS.pop(key, None)
+                stopped = key in STOPPED
+                STOPPED.discard(key)
+            if stopped:
+                proto.note("stopped in the page")
+            try:  # the page sees it has ended, even if the last line came first
+                os.utime(proto.path)
+            except OSError:
+                pass
+
+    threading.Thread(target=work, daemon=True, name=f"run {it.id}/{step['id']}").start()
 
 
 def _anchor(raw: object, kind: str) -> tuple[dict | None, str]:

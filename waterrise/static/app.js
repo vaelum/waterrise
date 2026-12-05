@@ -9,9 +9,9 @@
   const crumbs = document.getElementById('crumbs');
   const live = document.getElementById('live');
   const here = document.getElementById('here');
-  const bar = document.getElementById('bar');
   const toastEl = document.getElementById('toast');
-  const workBtn = document.getElementById('work-plan');
+  const workBtn = document.getElementById('start-plan');
+  const workState = document.getElementById('work-state');
   // In the VS Code extension's tab (vscode/lib/panel.js adds `?in=vscode`):
   // remembered for this frame, so a link followed inside the tab keeps it.
   const IN_VSCODE = (() => {
@@ -50,6 +50,9 @@
     return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
 
+  // Under every box that writes a comment, a reply or a chat message.
+  const SEND_HINT = 'Ctrl+Enter sends · ``` fences make a copyable block';
+
   let markedReady = false;
   function md(text, cls) {
     const div = h('div', { class: 'prose' + (cls ? ' ' + cls : '') });
@@ -66,7 +69,38 @@
       if (/^\s*(javascript|data|vbscript):/i.test(href)) a.removeAttribute('href');
       else if (/^https?:/i.test(href)) { a.target = '_blank'; a.rel = 'noopener noreferrer'; }
     });
+    div.querySelectorAll('pre').forEach(codeBlock);
     return div;
+  }
+
+  // A fenced code block gets a Copy button (amos, 2026-12-05): prompts,
+  // commands and snippets go back and forth with an agent, and a selection by
+  // hand loses indentation or picks up the text around it. Everywhere md()
+  // renders: comments, replies, the chat and the item's own prose.
+  function codeBlock(pre) {
+    const code = pre.querySelector('code') || pre;
+    const btn = h('button', { type: 'button', class: 'code-copy', title: 'Copy this block', 'aria-label': 'Copy this block' }, 'Copy');
+    btn.addEventListener('click', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      copyText(code.textContent, 'code').then((ok) => {
+        btn.textContent = ok ? 'Copied' : 'Not copied';
+        clearTimeout(btn.t); btn.t = setTimeout(() => { btn.textContent = 'Copy'; }, 1500);
+      });
+    });
+    const wrap = h('div', { class: 'code-block' });
+    pre.replaceWith(wrap);
+    wrap.append(pre, btn);
+  }
+
+  // The clipboard, from a click. VS Code's webview gives this frame none: there
+  // the extension writes it ('copy' for an id, 'copy-code' for a code block).
+  function copyText(text, what) {
+    if (IN_VSCODE) {
+      window.parent.postMessage(what === 'code' ? { wr: 'copy-code', text } : { wr: 'copy', text }, '*');
+      return Promise.resolve(true);
+    }
+    if (!navigator.clipboard) return Promise.resolve(false);
+    return navigator.clipboard.writeText(text).then(() => true, () => false);
   }
 
   // One line of Markdown (a title, a label): code and emphasis, no blocks.
@@ -111,11 +145,17 @@
   }
 
   // "Start work plan" (amos, 2026-11-29): on a plan's page in VS Code, asks
-  // the extension for a Claude Code tab with the work-plan prompt typed in.
+  // the extension for a Claude Code tab with /waterrise-work-plan <id> typed in.
+  // While an agent works the plan, its place shows that instead, in VS Code and
+  // the browser alike, and nothing offers to start the plan again (amos,
+  // 2026-12-05, p-ztka5f c1).
   function setWorkPlan(slug, v) {
-    workBtn.hidden = !(IN_VSCODE && v && v.kind === 'plan' && v.folder !== 'done');
+    const working = v && v.kind === 'plan' && v.working;
+    workState.replaceChildren(...(working ? [workingChip(v.working, true)] : []));
+    workState.hidden = !working;
+    workBtn.hidden = !!working || !(IN_VSCODE && v && v.kind === 'plan' && v.folder !== 'done');
     workBtn.onclick = workBtn.hidden ? null : () => {
-      window.parent.postMessage({ wr: 'work-plan', slug, id: v.id }, '*');
+      window.parent.postMessage({ wr: 'start-plan', slug, id: v.id }, '*');
       toast('Opening Claude Code: press Enter there to start');
     };
   }
@@ -194,9 +234,7 @@
     const text = t && t.textContent.trim();
     if (!text || !ID_TEXT.test(text) || (t.matches('.crumbs *') && !/^[a-z]+-[0-9a-z]{6}$/.test(text))) return;
     e.preventDefault(); e.stopPropagation();
-    const done = () => toast(text + ' copied');
-    if (IN_VSCODE) { window.parent.postMessage({ wr: 'copy', text }, '*'); done(); return; }
-    navigator.clipboard.writeText(text).then(done, () => toast('Could not copy ' + text));
+    copyText(text, 'id').then(ok => toast(ok ? text + ' copied' : 'Could not copy ' + text));
   }, true);
 
   // The page's title, and in VS Code its tab's: the tab follows the page
@@ -206,7 +244,7 @@
     if (IN_VSCODE) window.parent.postMessage({ wr: 'at', path: location.pathname, title: t }, '*');
   }
 
-  // An agent on the plan now (amos, 2026-12-05): the work-plan MCP server's
+  // An agent on the plan now (amos, 2026-12-05): the waterrise MCP server's
   // heartbeat, gone when the agent's session ends (waterrise/working.py).
   function workingChip(w, long) {
     if (!w) return null;
@@ -340,7 +378,6 @@
   async function viewIndex() {
     setCrumbs([]);
     setTitle('waterrise');
-    bar.hidden = true;
     // The project the waiting list shows ('' for all). Remembered per browser.
     let only = '';
     try { only = localStorage.getItem('planning-waiting-only') || ''; } catch (e) { /* private window */ }
@@ -482,7 +519,6 @@
   const LANES = ['draft', 'todo', 'in-progress', 'done'];
 
   async function viewRepo(slug) {
-    bar.hidden = true;
     let byId = new Map();
     let drag = null;  // a drag in progress: no redraw under it
     // The lanes' filter, remembered per project: back on the page, the same worktree.
@@ -781,8 +817,10 @@
           load();
         } }, it.paused ? '▶' : '⏸') : null;
       const card = h(inLane ? 'li' : 'div', { class: 'card item-card' + (it.paused ? ' paused' : '') + (it.working ? ' worked ' + it.working.state : ''), 'data-id': it.id },
-        h('div', { class: 'card-head' }, inLane ? handle(it) : null, badge(it.kind, 'muted'), workingChip(it.working), h('span', { class: 'id' }, it.id), toggle),
-        h('a', { class: 'title', href: `/r/${slug}/i/${it.id}`, draggable: 'false' }, mdi(it.title)));
+        h('div', { class: 'card-head' }, inLane ? handle(it) : null, badge(it.kind, 'muted'), it.linked ? badge('linked', 'open') : null,
+          workingChip(it.working), h('span', { class: 'id' }, it.id), toggle),
+        h('a', { class: 'title', href: `/r/${slug}/i/${it.id}`, draggable: 'false' }, mdi(it.title)),
+        it.linked ? h('div', { class: 'linked-source mono small muted', title: 'A linked report: this file, shown from disk' }, it.source) : null);
       if (it.steps.total) {
         card.append(h('div', { class: 'progress-line' }, h('div', { class: 'progress' }, h('span', { style: null })),
           h('span', { class: 'steps-n' }, `${it.steps.done}/${it.steps.total} steps`)));
@@ -832,7 +870,6 @@
   // ---- a Markdown file, read-only ------------------------------------------ //
 
   async function viewMarkdown(slug, path) {
-    bar.hidden = true;
     clearInterval(timer);
     setCrumbs([{ text: slug, href: `/r/${slug}/` }, { text: path }]);
     async function load() {
@@ -859,6 +896,67 @@
       return el;
     }
     const base = `/api/r/${slug}`;
+
+    // Files attached to a message being written (p-ztka5f s1-4): an image
+    // pasted or dropped into the box, or anything picked with Attach. Each is
+    // uploaded at once and kept by the service on this machine; the message
+    // then names them. Like drafts, they outlive a re-render until sent.
+    const attached = new Map();  // draft key -> [{file, name, type}]
+    const MAX_ATTACH = 10 * 1024 * 1024;
+    function attachable(ta, key) {
+      const list = () => attached.get(key) || [];
+      const chips = h('span', { class: 'attach-chips' });
+      const picker = h('input', { type: 'file', multiple: true, hidden: true });
+      const draw = () => chips.replaceChildren(...list().map((a, n) => h('span', { class: 'attach-chip', title: a.name },
+        a.type.startsWith('image/') ? '🖼 ' : '📎 ', a.name,
+        h('button', { type: 'button', class: 'link', 'aria-label': 'Remove ' + a.name,
+          onclick: () => { attached.set(key, list().filter((_, i) => i !== n)); draw(); } }, '×'))));
+      async function add(files) {
+        for (const file of files) {
+          if (file.size > MAX_ATTACH) { toast(file.name + ' is over 10 MB'); continue; }
+          try {
+            const r = await fetch(`${base}/upload/${view.id}`, { method: 'POST', cache: 'no-store', body: file,
+              headers: Object.assign({ 'Content-Type': 'application/octet-stream', 'X-Filename': encodeURIComponent(file.name || 'pasted.png') }, HEADER) });
+            const data = await r.json().catch(() => null);
+            if (!r.ok) throw new Error((data && data.error) || 'HTTP ' + r.status);
+            attached.set(key, list().concat([{ file: data.file, name: file.name || data.name, type: file.type || '' }]));
+            draw();
+          } catch (e) { toast('Not attached: ' + e.message); }
+        }
+      }
+      ta.addEventListener('paste', (e) => {
+        const files = [...((e.clipboardData && e.clipboardData.files) || [])];
+        if (files.length) { e.preventDefault(); add(files); }
+      });
+      ta.addEventListener('dragover', (e) => { if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) e.preventDefault(); });
+      ta.addEventListener('drop', (e) => {
+        const files = [...((e.dataTransfer && e.dataTransfer.files) || [])];
+        if (files.length) { e.preventDefault(); add(files); }
+      });
+      picker.addEventListener('change', () => { add([...picker.files]); picker.value = ''; });
+      draw();
+      return {
+        button: h('span', { class: 'attach' }, picker,
+          h('button', { type: 'button', class: 'attach-btn', title: 'Attach files (or paste an image into the box)', onclick: () => picker.click() }, '📎 Attach'), chips),
+        any: () => list().length > 0,
+        // The message's body, with what is attached; sent() forgets them.
+        body: (b) => list().length ? Object.assign(b, { files: list().map(a => a.file), names: list().map(a => a.name) }) : b,
+        sent: () => { attached.delete(key); draw(); },
+      };
+    }
+    // A message's attachments: images inline, other files as a download.
+    function filesEl(files) {
+      if (!Array.isArray(files) || !files.length) return null;
+      return h('div', { class: 'msg-files' }, files.map(a => {
+        const url = `${base}/file/${view.id}/${encodeURIComponent(a.file)}`;
+        if (/^image\/(png|jpeg|gif|webp)$/.test(a.type || '')) {
+          const img = h('img', { src: url, alt: a.name, loading: 'lazy' });
+          img.addEventListener('error', () => img.replaceWith(h('span', { class: 'muted small' }, a.name + ' (not on this machine)')));
+          return h('a', { href: url, target: '_blank', rel: 'noopener', class: 'msg-image' }, img);
+        }
+        return h('a', { href: url, download: a.name, class: 'msg-file' }, '📎 ', a.name, a.size ? h('span', { class: 'muted small' }, ' · ' + Math.max(1, Math.round(a.size / 1024)) + ' KB') : null);
+      }));
+    }
 
     // A re-render must leave the reader where they are. Every fold keeps the
     // state it has on screen: its default counts once, when it first appears.
@@ -950,7 +1048,6 @@
       if (v.kind === 'report') return renderReport(v);
       const out = [back(`/r/${slug}/`)];
       out.push(h('h1', {}, d.title));
-      if (v.working) out.push(h('p', { class: 'working-line' }, workingChip(v.working, true)));
       if (d.summary) out.push(h('p', { class: 'lede' }, mdi(d.summary)));
       // The plan's reports, first after the summary (where, amos 2026-10-24):
       // every one of its own, broken and missing ones as such, never left out.
@@ -1051,8 +1148,6 @@
         else window.scrollTo(window.scrollX, y);
       }
       drawn = true;
-      document.body.classList.toggle('focus', focusOn());
-      renderBar(v, decisions, ans);
       if (review.el.open) drawReview();
       if (location.hash && !render.scrolled) { const t = document.getElementById(decodeURIComponent(location.hash.slice(1))); if (t) reveal(t); render.scrolled = true; }
     }
@@ -1077,8 +1172,7 @@
 
     function renderReport(v) {
       document.body.dataset.view = 'report';
-      bar.hidden = true;
-      if (!rep.stage || !main.contains(rep.stage)) {
+        if (!rep.stage || !main.contains(rep.stage)) {
         rep.frame = h('iframe', { class: 'report-frame', sandbox: 'allow-scripts', referrerpolicy: 'no-referrer' });
         rep.bubble = h('button', { class: 'report-bubble', 'aria-expanded': 'false', onclick: () => setSheet(!rep.open) });
         rep.sheet = h('section', { class: 'report-sheet', 'aria-label': 'Comments on this report', hidden: true });
@@ -1092,7 +1186,33 @@
         if (at) { rep.open = true; rep.flash = rep.showOnReady = at[1]; }
       }
       rep.frame.title = v.data.title;
-      if (rep.src !== v.document) { rep.src = v.document; rep.frame.src = v.document; }
+      // A linked report names its file (p-ztka5f s2-4); in VS Code a click opens
+      // it in the editor. One whose document is missing says so where the
+      // report would be, and its threads stay readable in the sheet.
+      const strip = [];
+      if (v.linked) {
+        const name = v.source || '';
+        strip.push(badge('linked', 'open'), ' ', IN_VSCODE && v.source_path
+          ? h('a', { href: '#', class: 'mono', title: 'Open the file in VS Code', onclick: (e) => { e.preventDefault(); window.parent.postMessage({ wr: 'open-file', path: v.source_path }, '*'); } }, name)
+          : h('span', { class: 'mono', title: v.source_path || name }, name),
+          h('span', { class: 'muted' }, ' · shown from disk; edit the file and reload'));
+      }
+      if (v.document_problem) strip.push(' ', badge(v.linked ? 'file missing' : 'document missing', 'warn'), ' ', h('span', {}, v.document_problem));
+      if (!rep.info || !rep.stage.contains(rep.info)) { rep.info = h('div', { class: 'report-info small' }); rep.stage.prepend(rep.info); }
+      rep.info.replaceChildren(...strip);
+      rep.info.hidden = !strip.length;
+      rep.stage.classList.toggle('has-info', !!strip.length);
+      if (v.document_problem) {
+        rep.frame.hidden = true;
+        if (!rep.gone || !rep.stage.contains(rep.gone)) { rep.gone = h('div', { class: 'report-gone' }); rep.frame.after(rep.gone); }
+        rep.gone.replaceChildren(h('h2', {}, v.data.title), h('p', {}, v.document_problem),
+          h('p', { class: 'muted' }, 'Its comments are still here: open them with the button at the bottom right.'));
+        rep.gone.hidden = false; rep.src = null;
+      } else {
+        rep.frame.hidden = false;
+        if (rep.gone) rep.gone.hidden = true;
+        if (rep.src !== v.document) { rep.src = v.document; rep.frame.src = v.document; }
+      }
       drawReport(v);
     }
 
@@ -1129,14 +1249,15 @@
         openOnes.map(one),
         done.length ? fold(h('details', { class: 'resolved-threads' }, h('summary', { class: 'small muted' }, `Resolved (${done.length})`), done.map(one)), 'report-handled', false) : null);
       const ta = draftBox(h('textarea', { rows: 2, placeholder: rep.anchor ? 'What about this element?' : 'A comment on the whole report' }), REPORT_DRAFT, '');
+      const att = attachable(ta, REPORT_DRAFT);
       const send = async () => {
-        if (!ta.value.trim()) return;
-        const body = { on: '', text: ta.value };
+        if (!ta.value.trim() && !att.any()) return;
+        const body = att.body({ on: '', text: ta.value });
         if (rep.anchor) body.anchor = rep.anchor;
         try {
           await api('POST', `${base}/comment/${v.id}`, body);
           // Out of the box first: a page being typed in is not redrawn.
-          ta.value = ''; drafts.delete(REPORT_DRAFT); rep.anchor = null; ta.blur(); toast('Comment saved'); etag = null; load(true);
+          ta.value = ''; drafts.delete(REPORT_DRAFT); att.sent(); rep.anchor = null; ta.blur(); toast('Comment saved'); etag = null; load(true);
         } catch (e) { toast('Not saved: ' + e.message); }
       };
       ta.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); } });
@@ -1152,7 +1273,8 @@
         h('div', { class: 'sheet-compose' }, target, ta,
           h('div', { class: 'row' },
             h('button', { onclick: () => setPicking(true) }, rep.anchor ? 'Pick another element' : 'Pick an element'),
-            h('span', { class: 'muted small grow' }, 'Ctrl+Enter sends'),
+            att.button,
+            h('span', { class: 'muted small grow' }, SEND_HINT),
             h('button', { class: 'primary', onclick: send }, 'Comment'))));
       const nl = rep.sheet.querySelector('.sheet-list');
       nl.scrollTop = was;
@@ -1332,7 +1454,7 @@
 
     // The chat beside a plan (p-pw7ft8, decision `chat`): its whole-plan comments
     // as a conversation, the agent's replies and what it did under each. The
-    // agent reads it while it works the plan with /work-plan.
+    // agent reads it while it works the plan with /waterrise-work-plan.
     function localTime(s) {
       const d = new Date(s || '');
       return isNaN(d) ? (s || '') : d.toLocaleString([], { dateStyle: 'short', timeStyle: 'short' });
@@ -1347,16 +1469,17 @@
         open.map(c => threadEl(c)));
       const key = 'chat:' + v.id;
       const ta = draftBox(h('textarea', { rows: 2, placeholder: 'Ask the agent to change the plan, or ask it something…' }), key, '');
+      const att = attachable(ta, key);
       const send = async () => {
-        if (!ta.value.trim()) return;
-        try { await api('POST', `${base}/comment/${v.id}`, { on: '', text: ta.value }); ta.value = ''; drafts.delete(key); ta.blur(); etag = null; load(true); }
+        if (!ta.value.trim() && !att.any()) return;
+        try { await api('POST', `${base}/comment/${v.id}`, att.body({ on: '', text: ta.value })); ta.value = ''; drafts.delete(key); att.sent(); ta.blur(); etag = null; load(true); }
         catch (e) { toast('Not sent: ' + e.message); }
       };
       ta.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); } });
       const box = h('section', { class: 'chat', id: 'wr-chat' },
         h('h3', {}, 'Chat with the agent'),
-        list.length ? log : h('p', { class: 'muted small' }, 'Ask for a change to this plan. The agent answers while it works the plan with /work-plan.'),
-        ta, h('div', { class: 'row chat-send' }, h('span', { class: 'muted small' }, 'Ctrl+Enter sends'), h('button', { class: 'primary', onclick: send }, 'Send')));
+        list.length ? log : h('p', { class: 'muted small' }, 'Ask for a change to this plan. The agent answers while it works the plan with /waterrise-work-plan.'),
+        ta, h('div', { class: 'row chat-send' }, att.button, h('span', { class: 'muted small grow' }, SEND_HINT), h('button', { class: 'primary', onclick: send }, 'Send')));
       // At the newest message, unless the reader scrolled up to read.
       requestAnimationFrame(keepScroll(log, 'chat', true));
       return box;
@@ -1466,14 +1589,6 @@
 
     function v_id() { return view.id; }
 
-    // "Only what is open": done and dropped steps, resolved decisions and the
-    // long reading (sections, log) fold away. Remembered per browser.
-    function focusOn() { try { return localStorage.getItem('planning-focus') === '1'; } catch (e) { return false; } }
-    function setFocus(on) {
-      try { localStorage.setItem('planning-focus', on ? '1' : '0'); } catch (e) { /* private window */ }
-      document.body.classList.toggle('focus', on);
-    }
-
     function reportsBlock(reports) {
       const how = { about: 'about this plan', step: 'about a step', named: 'named by this plan' };
       const rows = reports.map(r => {
@@ -1483,12 +1598,16 @@
         }
         const title = r.broken ? h('span', {}, r.title || r.file) : h('a', { href: `/r/${slug}/i/${r.id}` }, mdi(r.title));
         const meta = [r.links.map(l => l === 'step' ? `about ${r.step}` : how[l]).join(', ')];
+        if (r.linked) meta.push('linked to ' + (r.source || '?'));
         if (r.updated) meta.push(String(r.updated));
         return h('li', { class: 'report-row' + (r.broken ? ' broken' : '') }, title, ' ',
           r.broken ? badge('cannot be read', 'warn') : r.state === 'draft' ? badge('draft', 'muted') : null,
+          !r.broken && r.linked ? badge('linked', 'open') : null,
+          !r.broken && r.document_problem ? badge(r.linked ? 'file missing' : 'document missing', 'warn') : null,
           r.step ? h('a', { class: 'small', href: '#' + r.step }, ' ', r.step) : null,
           h('div', { class: 'muted small' }, meta.join(' · ')),
-          r.broken ? h('div', { class: 'small' }, `${r.file}: ${r.problem}`) : r.summary ? h('div', { class: 'muted small' }, mdi(r.summary)) : null);
+          r.broken ? h('div', { class: 'small' }, `${r.file}: ${r.problem}`) : r.summary ? h('div', { class: 'muted small' }, mdi(r.summary)) : null,
+          !r.broken && r.document_problem ? h('div', { class: 'small' }, r.document_problem) : null);
       });
       return h('section', { class: 'reports-block card', id: 'reports' },
         h('h2', {}, 'Reports ', h('span', { class: 'h-meta' }, String(reports.length))), h('ul', { class: 'reports' }, rows));
@@ -1520,6 +1639,34 @@
               h('ul', { class: 'timeline' }, rows), more];
     }
 
+    // A user step's command, with ▶ Run (p-ztka5f s1-7, decision `run-where`):
+    // the service runs it in the plan's checkout, its output in the step's
+    // protocol below, live. Asked once more before it runs; the request carries
+    // the step's hash, so only the command shown here can run.
+    const runAsk = new Set();
+    function stepRun(s) {
+      const r = s.by === 'user' && typeof s.run === 'string' && (view.runs || {})[s.id];
+      if (!r) return null;
+      const url = `${base}/run/${view.id}/${s.id}`;
+      const go = async (method, body) => {
+        try { await api(method, url, body); runAsk.delete(s.id); etag = null; load(true); }
+        catch (e) { toast((method === 'DELETE' ? 'Not stopped: ' : 'Not started: ') + e.message); runAsk.delete(s.id); load(true); }
+      };
+      let actions;
+      if (r.running) {
+        actions = [h('span', { class: 'run-state' }, h('span', { class: 'working-dot', 'aria-hidden': 'true' }), 'running: its output is in the protocol below'),
+          h('button', { onclick: () => go('DELETE') }, '■ Stop')];
+      } else if (runAsk.has(s.id)) {
+        actions = [h('span', { class: 'small' }, 'Run this command now, on this machine?'),
+          h('button', { class: 'primary', onclick: () => go('POST', { sha256: r.sha256 }) }, 'Run it'),
+          h('button', { onclick: () => { runAsk.delete(s.id); render(); } }, 'Cancel')];
+      } else {
+        actions = [h('button', { class: 'primary run-btn', onclick: () => { runAsk.add(s.id); render(); } }, '▶ Run'),
+          h('span', { class: 'muted small' }, 'or copy it and run it yourself. Tick the step once it worked.')];
+      }
+      return h('div', { class: 'step-run' }, md('```sh\n' + s.run + '\n```'), h('div', { class: 'row' }, actions));
+    }
+
     function stepProtocol(s) {
       const p = (view.protocols || {})[s.id];
       if (!p) return null;
@@ -1528,7 +1675,7 @@
       const when = p.last ? ', last at ' + p.last.slice(11, 16) : '';
       const det = h('details', { class: 'protocol' },
         h('summary', { class: 'small' }, `Protocol (${p.entries} ${p.entries === 1 ? 'entry' : 'entries'}${when})`), body);
-      const live = s.state === 'active';
+      const live = s.state === 'active' || !!((view.runs || {})[s.id] || {}).running;
       if (live) { det.classList.add('protocol-live'); body.classList.add('following'); }
       // Following: stay at the newest line, unless the reader scrolled up.
       const place = keepScroll(body, 'protocol:' + s.id, live);
@@ -1596,6 +1743,8 @@
         li.append(h('div', { class: 'kv now' }, h('strong', {}, 'now: '), mdi(proto.last_note.split('\n')[0])));
       }
       if (s.details) li.append(md(s.details, 'small'));
+      const runEl = stepRun(s);
+      if (runEl) li.append(runEl);
       if (s.done_when) li.append(h('div', { class: 'small muted' }, 'Done when: ', mdi(s.done_when)));
       const reps = stepReports(s);
       if (reps) li.append(reps);
@@ -1818,22 +1967,49 @@
       try { await api(method, `${base}/comment/${view.id}/${c.id}`, body); if (done) done(); etag = null; load(true); }
       catch (e) { toast('Not saved: ' + e.message); }
     }
+    // The agent's question with options (p-ztka5f s1-5, amos 2026-12-05):
+    // `waterrise reply … --option A --option B`. Open until the user's next
+    // message, which a click here writes; their own words answer it as well.
+    function askEl(c, m, index, after) {
+      const ask = m.by === 'agent' && m.ask;
+      if (!ask || !Array.isArray(ask.options)) return null;
+      const answer = after.find(x => x.by === 'user');
+      const picked = new Set(answer && Array.isArray(answer.picked) && answer.question === index ? answer.picked : []);
+      const name = 'ask-' + c.id + '-' + index;
+      if (answer) {
+        return h('ul', { class: 'ask answered' }, ask.options.map((o, n) =>
+          h('li', { class: picked.has(n) ? 'picked' : 'muted' }, picked.has(n) ? '✓ ' : '', mdi(o))));
+      }
+      const inputs = ask.options.map((o, n) => h('input', { type: ask.multiple ? 'checkbox' : 'radio', name, value: String(n) }));
+      const go = h('button', { class: 'primary', disabled: true, onclick: () => {
+        const pick = inputs.filter(x => x.checked).map(x => Number(x.value));
+        if (pick.length) threadWrite('POST', c, { pick }, () => toast('Sent'));
+      } }, 'Send choice');
+      inputs.forEach(x => x.addEventListener('change', () => { go.disabled = !inputs.some(y => y.checked); }));
+      return h('div', { class: 'ask' },
+        h('div', { class: 'ask-options', role: ask.multiple ? 'group' : 'radiogroup' },
+          ask.options.map((o, n) => h('label', { class: 'ask-option' }, inputs[n], mdi(o)))),
+        h('div', { class: 'thread-actions' },
+          h('span', { class: 'muted small grow' }, ask.multiple ? 'Pick any, or reply in your own words' : 'Pick one, or reply in your own words'), go));
+    }
+
     function threadEl(c, opts) {
       opts = opts || {};
       const [label, tone] = threadState(c);
-      const msgs = [{ by: 'user', text: c.text, at: c.at }].concat(c.replies || []);
-      const log = h('div', { class: 'thread-msgs' }, msgs.map(m => h('div', { class: 'msg ' + (m.by === 'agent' ? 'agent' : 'mine') + (m.done ? ' done' : '') },
+      const msgs = [{ by: 'user', text: c.text, at: c.at, files: c.files }].concat(c.replies || []);
+      const log = h('div', { class: 'thread-msgs' }, msgs.map((m, i) => h('div', { class: 'msg ' + (m.by === 'agent' ? 'agent' : 'mine') + (m.done ? ' done' : '') },
         h('div', { class: 'msg-meta' }, h('strong', {}, m.by === 'agent' ? 'agent' : 'you'), m.done ? ' · done' : '', ' · ', localTime(m.at)),
-        md(m.text))));
+        md(m.text), filesEl(m.files), askEl(c, m, i - 1, msgs.slice(i + 1)))));
       const key = 'reply:' + c.id;
       const ta = draftBox(h('textarea', { rows: 2, placeholder: c.resolved ? 'Reply, and open it again' : 'Reply' }), key, '');
+      const att = attachable(ta, key);
       const send = () => {
-        if (!ta.value.trim()) return;
-        threadWrite('POST', c, { text: ta.value }, () => { ta.value = ''; drafts.delete(key); replying.delete(c.id); ta.blur(); });
+        if (!ta.value.trim() && !att.any()) return;
+        threadWrite('POST', c, att.body({ text: ta.value }), () => { ta.value = ''; drafts.delete(key); att.sent(); replying.delete(c.id); ta.blur(); });
       };
       ta.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); } });
-      const box = h('div', { class: 'thread-reply', hidden: replying.has(c.id) || drafts.get(key) ? null : true }, ta,
-        h('div', { class: 'thread-actions' }, h('span', { class: 'muted small grow' }, 'Ctrl+Enter sends'),
+      const box = h('div', { class: 'thread-reply', hidden: replying.has(c.id) || drafts.get(key) || att.any() ? null : true }, ta,
+        h('div', { class: 'thread-actions' }, att.button, h('span', { class: 'muted small grow' }, SEND_HINT),
           h('button', { onclick: () => { replying.delete(c.id); box.hidden = true; } }, 'Cancel'),
           h('button', { class: 'primary', onclick: send }, 'Send')));
       const actions = h('div', { class: 'thread-actions' },
@@ -1858,12 +2034,13 @@
       for (const c of list) wrap.append(threadEl(c));
       const ckey = 'comment:' + on;
       const ta = draftBox(h('textarea', { placeholder: on ? 'Comment on ' + on + ': split it, add a step, an option is missing…' : 'A comment on the whole item' }), ckey, '');
+      const att = attachable(ta, ckey);
       const send = h('button', { class: 'primary', onclick: async () => {
-        if (!ta.value.trim()) return;
-        try { await api('POST', `${base}/comment/${view.id}`, { on, text: ta.value }); ta.value = ''; drafts.delete(ckey); ta.blur(); toast('Comment saved'); etag = null; load(true); }
+        if (!ta.value.trim() && !att.any()) return;
+        try { await api('POST', `${base}/comment/${view.id}`, att.body({ on, text: ta.value })); ta.value = ''; drafts.delete(ckey); att.sent(); ta.blur(); toast('Comment saved'); etag = null; load(true); }
         catch (e) { toast('Not saved: ' + e.message); }
       } }, 'Comment');
-      const box = h('div', { class: 'new-thread', hidden: alwaysOpen || drafts.get(ckey) ? null : true }, ta, h('div', { class: 'row' }, send));
+      const box = h('div', { class: 'new-thread', hidden: alwaysOpen || drafts.get(ckey) || att.any() ? null : true }, ta, h('div', { class: 'row' }, att.button, h('span', { class: 'muted small grow' }, '``` fences make a copyable block'), send));
       if (!alwaysOpen) wrap.append(h('button', { class: 'link', onclick: () => { box.hidden = !box.hidden; if (!box.hidden) ta.focus(); } }, list.length ? 'new comment' : 'comment'));
       wrap.append(box);
       return wrap;
@@ -1887,43 +2064,6 @@
         at ? h('span', { class: 'path' + (at.gone ? ' muted' : '') }, at.path) : null,
         at && at.gone ? badge('gone', 'warn') : null,
         v.home ? h('span', { class: 'kv' }, ` the plan lives there, on ${v.home.branch || v.home.name}`) : null);
-    }
-
-    function renderBar(v, decisions, ans) {
-      const s = v.summary;
-      const openDec = decisions.filter(x => !(x.resolved || []).length);
-      const answeredOpen = openDec.filter(x => { const a = (ans.decisions || {})[x.id]; return a && ((a.selected || []).length || (a.text || '').trim()); });
-      const parts = [];
-      if (openDec.length) parts.push(`${answeredOpen.length} of ${openDec.length} open decisions answered`);
-      if (s.steps.total) parts.push(`${s.steps.done}/${s.steps.total} steps done`);
-      if (s.for_user.length) parts.push(`${s.for_user.length} waiting on you`);
-      const focusBtn = h('button', { class: 'focus-toggle', 'aria-pressed': String(focusOn()), onclick: () => { setFocus(!focusOn()); focusBtn.setAttribute('aria-pressed', String(focusOn())); focusBtn.textContent = focusOn() ? 'Show everything' : 'Only what is open'; } },
-        focusOn() ? 'Show everything' : 'Only what is open');
-      const todoBtn = h('button', { onclick: () => document.getElementById('todo').scrollIntoView({ behavior: 'smooth' }) }, 'To-do');
-      bar.replaceChildren(h('div', { class: 'in' }, h('span', { class: 'progress-text' }, parts.join(' · ') || 'Nothing open'),
-        v.kind === 'plan' && v.folder !== 'done' ? pauseButton(v) : null,
-        todoBtn, focusBtn, h('button', { class: 'primary', onclick: copyAnswers }, 'Copy answers')));
-      bar.hidden = false;
-    }
-
-    async function copyAnswers() {
-      const v = view, d = v.data, ans = v.answers || {};
-      const decisions = v.kind === 'decision' ? [Object.assign({}, d, { id: v.id })] : (d.decision || []);
-      let out = `### Answers to ${d.title} (${v.id}, ${new Date().toISOString().slice(0, 10)})\n\n`;
-      for (const dec of decisions) {
-        if ((dec.resolved || []).length) continue;
-        const a = (ans.decisions || {})[dec.id] || {};
-        const labels = (dec.option || []).filter(o => (a.selected || []).includes(o.id)).map(o => o.label);
-        const parts = [];
-        if (labels.length) parts.push(labels.join('; '));
-        if ((a.text || '').trim()) parts.push('own answer: ' + a.text.trim().replace(/\n+/g, ' '));
-        out += `- ${dec.id}: ${dec.question} — ${parts.length ? parts.join(' | ') : '(no answer)'}\n`;
-      }
-      for (const [local, a] of Object.entries(v.approvals || {})) {
-        if (a.status !== 'none') out += `- step ${local}: ${a.status}${a.note ? ' — ' + a.note : ''}\n`;
-      }
-      try { await navigator.clipboard.writeText(out); toast('Copied: paste it to the agent'); }
-      catch (e) { const w = window.open('', '_blank'); if (w) w.document.body.innerText = out; else alert(out); }
     }
 
     await load(true);

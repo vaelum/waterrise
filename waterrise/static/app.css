@@ -39,6 +39,13 @@ code, pre, .mono { font-family: var(--font-mono); }
 code { font-size: .86em; background: var(--surface-2); padding: .12em .35em; border-radius: 5px; overflow-wrap: anywhere; }
 pre { font-size: .86em; background: var(--surface-2); padding: 10px 12px; border-radius: 8px; overflow-x: auto; }
 pre code { background: none; padding: 0; }
+/* A fenced block with its Copy button in the top corner (app.js codeBlock). */
+.code-block { position: relative; margin: 1em 0; }
+.code-block > pre { margin: 0; padding-right: 64px; }
+.code-copy { position: absolute; top: 6px; right: 6px; font: 500 12px/1 var(--font-ui); padding: 4px 8px;
+  color: var(--muted); background: var(--surface); border: 1px solid var(--border); border-radius: 6px; cursor: pointer;
+  opacity: .75; transition: opacity .12s; }
+.code-block:hover .code-copy, .code-copy:focus-visible { opacity: 1; color: var(--fg); }
 table { border-collapse: collapse; display: block; overflow-x: auto; max-width: 100%; font: 14px/1.5 var(--font-ui); }
 th, td { border: 1px solid var(--border); padding: 4px 8px; text-align: left; vertical-align: top; }
 h1, h2, h3 { font-family: var(--font-body); font-weight: 700; overflow-wrap: anywhere; }
@@ -77,9 +84,9 @@ input, textarea, button { font: inherit; }
 .crumbs a:hover { color: var(--fg); }
 .crumbs [aria-current="page"] { color: var(--fg); box-shadow: inset 0 -2px 0 var(--accent); }
 .top .right { grid-column: 3; justify-self: end; display: flex; align-items: center; gap: 10px; min-width: 0; }
-.work-plan { min-height: 30px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--accent);
+.start-plan { min-height: 30px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--accent);
   background: var(--accent); color: var(--on-accent); font: 600 13px/1 var(--font-ui); white-space: nowrap; cursor: pointer; }
-.work-plan:hover { filter: brightness(1.08); }
+.start-plan:hover { filter: brightness(1.08); }
 .live { display: inline-flex; align-items: center; gap: 7px; min-height: 28px; padding: 0 11px; margin-left: auto; justify-self: end; grid-column: 3;
   border: 1px solid var(--border); border-radius: 999px; font: 12px/1.3 var(--font-mono); color: var(--muted); max-width: 100%; }
 .live .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 3px rgb(108 197 150 / .18); }
@@ -87,7 +94,7 @@ input, textarea, button { font: inherit; }
 .live.err .dot { background: var(--bad); box-shadow: 0 0 0 3px rgb(255 138 128 / .18); }
 
 /* ---- shared pieces ------------------------------------------------------- */
-main { width: 100%; max-width: 76rem; margin: 0 auto; padding: 32px var(--gutter) 120px; }
+main { width: 100%; max-width: 76rem; margin: 0 auto; padding: 32px var(--gutter) 64px; }
 .back { font: 500 14px/1.4 var(--font-ui); color: var(--fg); text-decoration: none; }
 .back:hover { text-decoration: underline; text-underline-offset: .25em; }
 .lead { color: var(--muted); margin: 0 0 .6em; }
@@ -248,7 +255,7 @@ body[data-view="repo"] h1 { font-size: clamp(2.5rem, 6vw, 4rem); line-height: 1;
 body[data-view="item"] main { display: flex; flex-wrap: wrap; gap: 48px; align-items: flex-start; }
 .article { flex: 1 1 520px; min-width: 0; max-width: 46rem; }
 .todo-aside { flex: 1 1 260px; max-width: 100%; position: sticky; top: 80px;
-  max-height: calc(100vh - 160px); overflow-y: auto; overscroll-behavior: contain; }
+  max-height: calc(100vh - 100px); overflow-y: auto; overscroll-behavior: contain; }
 @media (max-width: 900px) {
   /* Narrow: the panel comes first, above the plan, and scrolls with the page. */
   .todo-aside { order: -1; position: static; max-height: none; overflow: visible; flex-basis: 100%; }
@@ -310,6 +317,7 @@ button.link { border: 0; background: none; color: var(--accent); padding: 0; fon
 button.link:hover { text-decoration: underline; }
 button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
 .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+.row .grow { flex: 1; }
 .step .row { gap: 8px; margin-top: 8px; }
 
 h2.phase { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; margin-bottom: 4px; }
@@ -355,21 +363,7 @@ details.section[open] > summary { margin-bottom: 8px; }
 .todo > p.muted { border-top: 1px solid var(--border); padding-top: 10px; margin: 2px 0 0; font-size: 13px; }
 .flash { animation: flash 1.6s ease-out; }
 @keyframes flash { 0% { box-shadow: 0 0 0 4px var(--accent); } 100% { box-shadow: 0 0 0 0 transparent; } }
-/* "Only what is open": the finished work and the long reading fold away. */
-body.focus .reading, body.focus .phase-done, body.focus .step.done, body.focus .step.dropped,
-body.focus section.card.resolved { display: none; }
-
-.bar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; border-top: 1px solid var(--border);
-  background: color-mix(in srgb, var(--bg) 82%, transparent); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
-  font: 14px/1.4 var(--font-ui); }
-.bar .in { max-width: 76rem; margin: 0 auto; padding: 10px var(--gutter); display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-.bar .progress-text { flex: 1; min-width: 180px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.bar button { height: 36px; padding: 0 14px; border-radius: 999px; font: 500 13px/1 var(--font-ui); }
-.bar button:hover { border-color: var(--muted); }
-.bar button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
-.bar button.primary { padding: 0 16px; font-weight: 600; }
-.bar button.primary:hover { border-color: var(--accent); }
-.toast { position: fixed; right: 20px; bottom: 72px; z-index: 6; background: var(--fg); color: var(--bg);
+.toast { position: fixed; right: 20px; bottom: 20px; z-index: 6; background: var(--fg); color: var(--bg);
   font: 13px/1.4 var(--font-ui); border-radius: 8px; padding: 7px 13px; opacity: 0; transition: opacity .2s;
   pointer-events: none; max-width: calc(100% - 40px); }
 .toast.on { opacity: .92; }
@@ -528,6 +522,14 @@ body[data-view="report"] { height: 100vh; height: 100dvh; display: flex; flex-di
 body[data-view="report"] main { flex: 1; min-height: 0; max-width: none; padding: 0; margin: 0; }
 .report-stage { position: relative; width: 100%; height: 100%; }
 .report-frame { display: block; width: 100%; height: 100%; border: 0; background: #fff; }
+.report-stage.has-info { display: flex; flex-direction: column; }
+.report-stage.has-info .report-frame { flex: 1; height: auto; min-height: 0; }
+/* A linked report's file, or a missing document (app.js renderReport). */
+.report-info { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; padding: 6px var(--gutter);
+  border-bottom: 1px solid var(--border); background: var(--surface); font-family: var(--font-ui); }
+.report-info .mono { overflow-wrap: anywhere; }
+.report-gone { padding: 48px var(--gutter); max-width: 48rem; }
+.linked-source { overflow-wrap: anywhere; margin-top: 2px; }
 .report-bubble { position: absolute; right: 20px; bottom: 20px; z-index: 4; width: 52px; height: 52px; padding: 0;
   border-radius: 50%; border: 1px solid var(--accent); background: var(--accent); color: var(--on-accent);
   display: grid; place-items: center; box-shadow: 0 6px 20px rgb(0 0 0 / .35); font-size: 22px; line-height: 1; }
@@ -606,5 +608,35 @@ details.thread[open] > summary .thread-gist { visibility: hidden; }
 @media (prefers-reduced-motion: reduce) { .working-chip.working .working-dot { animation: none; } }
 .item-card.worked.working { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
 .item-card.worked.waiting { border-color: color-mix(in srgb, var(--warn) 55%, var(--border)); }
-.working-line { margin: -.3em 0 1em; font-size: 13px; }
-.working-line .working-chip { font-size: 13px; padding: 2px 10px 2px 9px; }
+/* In the header, where Start work plan would be (app.js setWorkPlan). */
+.work-state { display: inline-flex; }
+.work-state .working-chip { min-height: 30px; font-size: 13px; padding: 0 14px 0 12px; }
+
+/* The agent's question with options in a thread (app.js askEl). */
+.ask { margin: 8px 0 2px; font: 14px/1.45 var(--font-ui); }
+.ask-options { display: grid; gap: 4px; }
+.ask-option { display: flex; align-items: baseline; gap: 8px; padding: 6px 10px; border: 1px solid var(--border);
+  border-radius: 8px; background: var(--surface); cursor: pointer; }
+.ask-option:hover { border-color: var(--accent); }
+.ask-option:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.ask-option input { margin: 0; accent-color: var(--accent); }
+.ask.answered { list-style: none; padding: 0; display: grid; gap: 2px; }
+.ask.answered .picked { color: var(--fg); font-weight: 600; }
+.ask button:disabled { opacity: .5; cursor: default; filter: none; }
+
+/* Files attached to a message (app.js attachable, filesEl). */
+.attach { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.attach-btn { font: 500 13px/1 var(--font-ui); padding: 6px 10px; }
+.attach-chips { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+.attach-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 16rem; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; font: 12px/1.6 var(--font-ui); padding: 0 4px 0 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-2); }
+.attach-chip .link { padding: 0 4px; font-size: 14px; line-height: 1; }
+.msg-files { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.msg-image img { display: block; max-width: min(100%, 22rem); max-height: 16rem; border-radius: 6px; border: 1px solid var(--border); }
+.msg-file { font: 13px/1.5 var(--font-ui); }
+
+/* A user step's command and its ▶ Run (app.js stepRun). */
+.step-run { margin: 8px 0; }
+.step-run .row { margin-top: 6px; font: 14px/1.4 var(--font-ui); }
+.run-state { display: inline-flex; align-items: center; gap: 6px; color: var(--accent); }
+.run-state .working-dot { animation: working-pulse 1.4s ease-in-out infinite; }

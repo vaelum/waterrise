@@ -165,13 +165,16 @@ def _butler_name(root: Path) -> str | None:
     return None
 
 
-def resolve(cwd: Path | None = None) -> Project:
+def resolve(cwd: Path | None = None, *, env: bool = True) -> Project:
+    """The project at `cwd`; with env=False, the one there whatever
+    $WATERRISE_PROJECT and $WATERRISE_PLANNING_DIR say (`open FILE`: the
+    file's project, not the shell's)."""
     from . import central
     from .client import registry
 
     cwd = (cwd or Path.cwd()).resolve()
     entries = registry()
-    env_root = os.environ.get(PROJECT_ENV)
+    env_root = os.environ.get(PROJECT_ENV) if env else None
     source = Path(env_root).resolve() if env_root else cwd
     place = locate(source)
     here = place.in_main(source) if place else source
@@ -181,7 +184,7 @@ def resolve(cwd: Path | None = None) -> Project:
     else:
         entry = _registered(here, entries)
         root = Path(entry["path"]) if entry else (place.main if place else cwd)
-    env_dir = os.environ.get(PLANNING_ENV)
+    env_dir = os.environ.get(PLANNING_ENV) if env else None
     if central.is_central(entry):
         planning = Path(entry["planning"])
     elif env_dir:
@@ -190,7 +193,7 @@ def resolve(cwd: Path | None = None) -> Project:
         planning = Path(entry["planning"])
     else:
         planning = root / "planning"
-    name = (os.environ.get(NAME_ENV) or (entry or {}).get("name") or _butler_name(root)
+    name = ((os.environ.get(NAME_ENV) if env else None) or (entry or {}).get("name") or _butler_name(root)
             or root.name)
     return Project(root=root, planning=planning, name=name,
                    home=(entry or {}).get("home") or "repo", slug=(entry or {}).get("slug"),

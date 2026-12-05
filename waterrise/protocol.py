@@ -125,24 +125,31 @@ class Protocol:
     def note(self, text: str) -> None:
         self._append(f"\n## {_stamp()} note\n{text.rstrip()}\n")
 
-    def run(self, argv: list[str], echo=None) -> int:
-        """Run `argv`, its output to `echo` (default: this process's stdout) and
-        to the protocol as it comes; return its exit status."""
-        echo = echo or sys.stdout
+    def run(self, argv: list[str], echo=None, *, shown: str | None = None, cwd: Path | None = None,
+            stdin=None, started=None, popen: dict | None = None) -> int:
+        """Run `argv`, its output to `echo` (default: this process's stdout;
+        False for none) and to the protocol as it comes; return its exit
+        status. `shown`: the command line as the protocol shows it; `started`
+        is called with the process once it runs (the service keeps it to stop
+        it); `stdin` None passes this process's through."""
+        echo = None if echo is False else (echo or sys.stdout)
         # The command line inside the fence, not in the heading: read as
         # Markdown, its quotes and backticks would turn into something else.
-        line = subprocess.list2cmdline(argv) if os.name == "nt" else _shell(argv)
+        line = shown if shown is not None else subprocess.list2cmdline(argv) if os.name == "nt" else _shell(argv)
         self._append(f"\n## {_stamp()} run\n{FENCE}\n$ {line}\n")
         start, cut, tail = time.monotonic(), 0, deque(maxlen=TAIL)
         try:
             # stdin passed through: the command may ask, and waterrise itself
             # never reads it while the command runs.
-            proc = subprocess.Popen(argv, stdin=None, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                    env=_child_env())
+            proc = subprocess.Popen(argv, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    env=_child_env(), cwd=cwd, **(popen or {}))
         except OSError as e:
             self._append(f"{FENCE}\ncould not start: {e}\n")
-            print(f"could not start {argv[0]}: {e}", file=sys.stderr)
+            if echo is not None:
+                print(f"could not start {argv[0]}: {e}", file=sys.stderr)
             return 127
+        if started is not None:
+            started(proc)
         for raw in iter(proc.stdout.readline, b""):
             line = _decode(raw)
             if line.endswith("\r\n"):         # Windows programs; the protocol is LF everywhere

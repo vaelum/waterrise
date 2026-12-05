@@ -15,6 +15,7 @@ It reads files only: no service, so CI can run it.
 from __future__ import annotations
 
 import datetime as _dt
+import os
 import re
 import subprocess
 from dataclasses import dataclass, field
@@ -298,7 +299,96 @@ def folder_rules(item: Item, folder_name: str, ans: dict, *, plan_approval_requi
     return why
 
 
-def report_document(item: Item) -> Path:
+LINKED_SUFFIXES = (".html", ".htm")
+
+
+def _planning_of(item: Item) -> Path:
+    """The planning folder an item was read from: its path less its `rel`."""
+    return item.path.parents[len(Path(item.rel).parts) - 1]
+
+
+def _is_central(planning: Path) -> bool:
+    from . import central
+    try:
+        return planning.resolve().is_relative_to(central.root().resolve())
+    except (OSError, RuntimeError):
+        return False
+
+
+def _main_checkout(planning: Path, repo: Path | None) -> Path | None:
+    """What a linked report's relative `source` is read against: the main
+    checkout. A repository's planning folder is read with it as its repo; a
+    central project's checkout is only in the registry."""
+    if _is_central(planning):
+        from .client import registry
+        here = planning.resolve()
+        for e in registry():
+            try:
+                if e.get("planning") and Path(e["planning"]).resolve() == here:
+                    return Path(e["path"]).resolve()
+            except (OSError, RuntimeError, TypeError):
+                continue
+        return None
+    if repo is not None:
+        return repo.resolve()
+    from .context import locate
+    place = locate(planning)
+    return place.main if place else planning.resolve().parent
+
+
+def linked_source(item: Item, folder: Folder | None = None) -> tuple[Path | None, str | None]:
+    """A linked report's document (`source`): (the file, resolved, None), or
+    (None, why it is refused); (None, None) for a stored report. Whether the
+    file exists is the caller's: this says only whether it may be read.
+
+    `source` is relative to the main checkout and may not leave it, by `..` or
+    through a symlink; absolute only in a central project, whose files are not
+    in its (central) repository. It is an .html or .htm file either way."""
+    src = item.data.get("source")
+    if src is None:
+        return None, None
+    if not isinstance(src, str) or not src.strip():
+        return None, "source is empty; it names an HTML file in the main checkout"
+    planning = folder.root if folder is not None else _planning_of(item)
+    given = Path(src)
+    if given.is_absolute():
+        if not _is_central(planning):
+            return None, (f"source = {src!r} is absolute; a report's source is relative to the main checkout "
+                          "(only a central project's may be absolute)")
+        base, target = None, given
+    else:
+        base = _main_checkout(planning, folder.repo if folder is not None else None)
+        if base is None:
+            return None, (f"source = {src!r} is relative, but this central project's checkout is not known "
+                          "(not registered); name it with an absolute path")
+        target = base / given
+        if not Path(os.path.normpath(target)).is_relative_to(base):
+            return None, f"source = {src!r} goes up out of the main checkout"
+    if target.suffix.lower() not in LINKED_SUFFIXES:
+        return None, f"source = {src!r} is not an .html file"
+    try:
+        real = target.resolve()
+    except (OSError, RuntimeError):
+        return None, f"source = {src!r} cannot be resolved (a symlink loop?)"
+    if base is not None and not real.is_relative_to(base):
+        return None, f"source = {src!r} is a symlink that leads out of the main checkout"
+    if real.suffix.lower() not in LINKED_SUFFIXES:
+        return None, f"source = {src!r} is a symlink to a file that is not .html"
+    return real, None
+
+
+def report_document(item: Item, folder: Folder | None = None) -> Path:
+    """Where a report's HTML is: `file` beside its sidecar (stored), or its
+    `source` (linked). For a linked one whose source is refused this is a path
+    nothing may serve: ask `linked_source` before reading one. Pass the folder
+    when there is one; without it the main checkout is found from the item's
+    path (with git)."""
+    if "source" in item.data:
+        path, _ = linked_source(item, folder)
+        if path is not None:
+            return path
+        src = item.data.get("source")
+        return Path(src) if isinstance(src, str) and src else item.path.with_suffix(".source-refused")
     name = item.data.get("file")
     return item.path.parent / (name if isinstance(name, str) and name else item.path.stem + ".html")
 
@@ -318,30 +408,54 @@ def _check_report(report: Report, folder: Folder, item: Item, ids: dict[str, Ite
             # Its plan's page lists it, but at no step.
             report.add(rel, "warn", f"about = {about!r}, but {target.id} has no {about.split('/', 1)[1]!r}",
                        item.line_of(Problem("warn", "", "about")))
-    doc = report_document(item)
-    if not doc.resolve().is_relative_to(item.path.parent.resolve()):
-        report.add(rel, "error", f"file = {data.get('file')!r} is outside {REPORTS_FOLDER}/")
-        return
-    shown = doc.relative_to(folder.root).as_posix()
-    if not doc.is_file():
-        report.add(rel, "error", f"its document {shown} does not exist")
-        return
+    if "source" in data:
+        # Linked: the file is the project's, not the planning folder's; what a
+        # stored report may not hold is said of it as a warning (strictness,
+        # p-ztka5f), so `check --strict` still fails on it.
+        src = data.get("source")
+        if "file" in data:
+            report.add(rel, "error", "source and file are exclusive: a report is stored (file) or linked (source)",
+                       item.line_of(Problem("error", "", "source")))
+            return
+        doc, why = linked_source(item, folder)
+        if doc is None:
+            report.add(rel, "error", why or "source is refused", item.line_of(Problem("error", "", "source")))
+            return
+        if not doc.is_file():
+            report.add(rel, "error", f"its source {src} does not exist", item.line_of(Problem("error", "", "source")))
+            return
+        level, at, said = "warn", rel, f"its source {src} "
+    else:
+        doc = report_document(item)
+        if not doc.resolve().is_relative_to(item.path.parent.resolve()):
+            report.add(rel, "error", f"file = {data.get('file')!r} is outside {REPORTS_FOLDER}/")
+            return
+        shown = doc.relative_to(folder.root).as_posix()
+        if not doc.is_file():
+            report.add(rel, "error", f"its document {shown} does not exist")
+            return
+        level, at, said = "error", shown, ""
     size = doc.stat().st_size
     if size > REPORT_MAX:
-        report.add(rel, "error", f"{shown} is {size // (1024 * 1024)} MB; a report is at most 16 MB")
+        report.add(rel, "error", f"{said or shown + ' '}is {size // (1024 * 1024)} MB; a report is at most 16 MB")
         return
     text = doc.read_text(encoding="utf-8", errors="replace")
+
+    def add(message: str, line: int | None = None) -> None:
+        if said:        # the line is the source's, not the sidecar's
+            report.add(at, level, said + message + (f" (line {line})" if line else ""))
+        else:
+            report.add(at, level, message, line)
+
     head = text[:2048].lstrip().lower()
     if not (head.startswith("<!doctype html") or head.startswith("<html") or "<html" in head):
-        report.add(shown, "error", "is not an HTML document (no <!doctype html> or <html> at the start)")
+        add("is not an HTML document (no <!doctype html> or <html> at the start)")
     for m in REMOTE_RESOURCE.finditer(text):
-        line = text.count("\n", 0, m.start()) + 1
-        report.add(shown, "error", f"loads something from another origin ({m.group(0).strip()[:60]}…); "
-                                   "a report carries everything inline", line)
+        add(f"loads something from another origin ({m.group(0).strip()[:60]}…); "
+            "a report carries everything inline", text.count("\n", 0, m.start()) + 1)
     for m in CREDENTIAL.finditer(text):
-        line = text.count("\n", 0, m.start()) + 1
-        report.add(shown, "error", "has something that looks like a credential; name the variable or the file "
-                                   "instead", line)
+        add("has something that looks like a credential; name the variable or the file instead",
+            text.count("\n", 0, m.start()) + 1)
 
 
 # A protocol's scan, kept by its path, size and mtime: protocols only grow, and a
@@ -488,6 +602,11 @@ def _check_item_content(report: Report, item: Item, ids: dict[str, Item], ans: d
         state = s.get("state", "open")
         if state in ("blocked", "dropped") and not s.get("reason"):
             report.add(rel, "error", f"step {sid} is {state} but says no reason", line)
+        if "run" in s and s.get("by") != "user":
+            report.add(rel, "error", f"step {sid} has `run`, which only a user step has: "
+                                     "an agent runs its commands with `waterrise run`", line)
+        elif "run" in s and not str(s.get("run") or "").strip():
+            report.add(rel, "error", f"step {sid} has an empty `run`", line)
         if state in ("active", "done"):
             unmet = [r for r in s.get("needs", []) or [] if isinstance(r, str)
                      and _resolve(r, item, ids) and not satisfied(r, item, ids)]
@@ -721,9 +840,9 @@ def run(folder: Folder, *, today: _dt.date | None = None, git: bool = True, prot
         if it.kind == "plan" and it.id and protocols:
             _check_protocols(report, folder, it)
 
-    claimed = {report_document(it).relative_to(folder.root).as_posix()
-               for it in folder.items if it.parsed and it.kind == "report"
-               and report_document(it).is_relative_to(folder.root)}
+    claimed = {doc.relative_to(folder.root).as_posix()
+               for doc in (report_document(it, folder) for it in folder.items if it.parsed and it.kind == "report")
+               if doc.is_absolute() and doc.is_relative_to(folder.root)}
     for rel in folder.report_files:
         if rel.endswith((".html", ".htm")) and rel not in claimed:
             report.add(rel, "warn", f"a report's document with no sidecar (`{short()} new report` makes the pair)")

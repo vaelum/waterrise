@@ -515,7 +515,7 @@ def test_this_repositorys_plan_test_skips_in_a_clone_of_the_mirror(tmp_path):
 
 def test_every_subprocess_names_its_stdin():
     # On Windows a child that inherits a pipe its parent is reading blocks on
-    # it: the work-plan server's git hung for good behind the server's pending
+    # it: the waterrise MCP server's git hung for good behind the server's pending
     # read of its JSON-RPC stdin (2026-10-20, in the Windows VM).
     import ast
     package = Path(install.__file__).resolve().parent
@@ -560,7 +560,7 @@ def test_moving_a_home_leaves_held_locks_until_they_are_released(tmp_path, monke
 
 
 def test_json_into_a_pipe_is_utf8_whatever_the_code_page(tmp_path):
-    # What the work-plan server reads: `status --json` through a pipe. Python
+    # What the waterrise MCP server reads: `status --json` through a pipe. Python
     # before 3.15 on Windows writes a pipe in cp1252; PYTHONUTF8=0 and a C
     # locale stand in for it here.
     (tmp_path / "butler").mkdir()

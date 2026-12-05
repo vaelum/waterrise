@@ -1,6 +1,6 @@
 """Which plans an agent is working right now (amos, 2026-12-05).
 
-The work-plan MCP server (waterrise/mcp) leaves a heartbeat each time an agent
+The waterrise MCP server (waterrise/mcp) leaves a heartbeat each time an agent
 calls `plan_status` or `wait_for_plan` for a plan; the service reads them and
 the pages show "being worked on" or "agent waiting on you".
 

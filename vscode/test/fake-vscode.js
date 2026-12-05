@@ -33,7 +33,7 @@ class MarkdownString { constructor(v) { this.value = v || ''; } appendMarkdown(v
 class Uri {
   constructor(s) { this.s = s; const u = new URL(s); this.scheme = u.protocol.replace(':', ''); this.authority = u.host; }
   static parse(s) { return new Uri(s); }
-  static file(p) { return new Uri('file://' + p); }
+  static file(p) { const u = new Uri('file:///'); u.s = 'file://' + p; u.fsPath = p; return u; }
   toString() { return this.s; }
 }
 
@@ -70,7 +70,8 @@ const vscode = {
     showErrorMessage: async (msg, ...rest) => next('error', { msg, buttons: rest }),
     showWarningMessage: async (msg, ...rest) => { shown.push({ kind: 'warning', msg }); },
     setStatusBarMessage: (msg) => { shown.push({ kind: 'status', msg }); },
-    showTextDocument: async (doc) => { shown.push({ kind: 'document', file: doc.file }); return {}; },
+    activeTextEditor: undefined,
+    showTextDocument: async (doc) => { shown.push({ kind: 'document', file: doc.file || doc.fsPath }); return {}; },
     withProgress: async (opts, fn) => fn({ report() {} }),
     registerWebviewPanelSerializer(type, s) { serializers.set(type, s); return { dispose() {} }; },
     createWebviewPanel(type, title, column, options) {

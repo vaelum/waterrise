@@ -14,7 +14,7 @@
 | `waterrise move ID FOLDER` | move it, after checking the folder's rules |
 | `waterrise gate ID [STEP]` | exit 0 only if approved and unchanged |
 | `waterrise resolve ID COMMENT --note TEXT` | mark a comment handled |
-| `waterrise reply ID COMMENT TEXT` | answer a comment or a chat message, without marking it handled |
+| `waterrise reply ID COMMENT TEXT [--option LABEL ...] [--multiple]` | answer a comment or a chat message, without marking it handled; with options, a question you answer with a click |
 | `waterrise assign ID NAME\|--none` | assign a plan to a worktree, or to none |
 | `waterrise worktree add NAME [--branch B] [--from REF] [--plan ID]` | a worktree in the project's worktree folder (`worktrees/` by default) |
 | `waterrise worktree list [--all] [--json]` | name, branch, clean or not, ahead/behind, path and plans |
@@ -23,6 +23,7 @@
 | `waterrise run ID STEP -- COMMAND ...` | run a command, its output into the step's protocol and the terminal |
 | `waterrise convert FILE` | a typed skeleton from a Markdown plan |
 | `waterrise serve [--open]` | start or join the local service, register this repository, print the address |
+| `waterrise open FILE [--title T] [--about ID] [--project SLUG\|PATH] [--open]` | a linked report on an HTML file in the project's main checkout (found, or made with a fresh id), and its address; a file in no project, or in a linked worktree, is refused |
 | `waterrise service [status\|start\|stop\|restart\|logs\|run]` | the service itself; start and restart go through systemd when `install --boot` set it up |
 | `waterrise projects [list\|add\|remove] [PATH] [--home repo\|central]` | the registered projects, and where each plans |
 | `waterrise projects worktrees [SLUG\|PATH] [DIR\|--default]` | the project's worktree folder on this machine |

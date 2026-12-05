@@ -42,10 +42,26 @@ are all finished.
   answer again. If the text changes while you read, the popup shows the newest
   text and says so, and an answer on the older text is refused. Anything you were
   typing is kept.
-- **Your steps.** Tick them when they are done.
+- **Your steps.** Tick them when they are done. A step whose manual action is
+  one command shows it with **▶ Run**: the service runs it in the plan's
+  checkout once you confirm, its output streams into the step's protocol, and
+  **Stop** ends it. Nothing interactive (a password prompt) works there; such a
+  command is a code block in the step to copy instead. Running it does not
+  tick the step.
 - **Comments.** Comment on the item, a section, a phase, a decision, a step
   or a finding. Whoever works the plan answers by changing it, and marks the
-  comment handled with a note.
+  comment handled with a note. Any message box takes files: paste or drop an
+  image into it, or pick any file with **Attach** (10 MB each). They are kept
+  in waterrise's state folder on this machine only, never in git; images show
+  in the thread, other files are a download, and the agent is given their
+  paths. The agent may ask you a question with options in a thread: pick one
+  (or several) and **Send choice**, or answer in your own words.
+- **Code blocks.** A fenced block (```` ``` ````) anywhere on the page, in the
+  item or in a comment, has a **Copy** button that copies exactly its text.
+
+While an agent works the plan, the top of its page says so ("agent working on
+it", or "agent waiting on you"), where VS Code otherwise offers **Start work
+plan**.
 
 Beside a plan, under your to-do list:
 
@@ -56,13 +72,24 @@ Beside a plan, under your to-do list:
   step. At phone width the panel sits above the plan, with Progress folded.
 - **The chat.** Ask the agent to change the plan, or ask it something. A message
   is a comment on the whole plan; the agent's answer appears under it, and what
-  it did once it is done. It answers while it works the plan with `/work-plan`.
+  it did once it is done. It answers while it works the plan with `/waterrise-work-plan`.
 
 The pages update live while an agent works. Each agent step can keep a
 protocol, the commands it ran and what it noted, which you can read at the
 step as it is written; the step being worked on has its protocol open, following
 the newest line. Near the end of a plan's page, its timeline lists the log and
 every note of every step, newest first.
+
+## A report's page
+
+A report fills the window; its comments are in a sheet behind the button at the
+bottom right, on the whole report or on an element you pick in it. A report is
+**stored** (its HTML in `planning/reports/`) or **linked** (`waterrise open
+FILE`, or Open in waterrise in VS Code: an HTML file elsewhere in the project,
+shown from disk with the files beside it, never copied). A linked report's page
+names its file at the top, and its card says *linked*; edit the file and reload
+to see the change. A report whose document is missing says so, and its
+comments stay readable.
 
 ## Two homes
 

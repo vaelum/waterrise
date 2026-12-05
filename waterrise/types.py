@@ -149,6 +149,8 @@ STEP = Spec("step", {
     "done_when": F(STR, "how to tell it is done"),
     "commit": F(STR, "the commit that did it"),
     "reason": F(STR, "required when blocked or dropped"),
+    "run": F(STR, "a user step only: one non-interactive shell command for its manual action; "
+                  "the page's ▶ Run has the service run it in the plan's checkout, its output in the step's protocol"),
 })
 
 PHASE = Spec("phase", {
@@ -239,7 +241,9 @@ KIND_SPECS: dict[str, Spec] = {
         **COMMON,
         "state": F(enum(*DOC_STATES), "draft while it is being written; finished when it can be relied on", default="finished"),
         "about": F(REF, "the plan it reports on; without it, a report on the project"),
-        "file": F(STR, "the HTML document, beside this file (default: this file's name, .html)"),
+        "file": F(STR, "a stored report's HTML document, beside this file (default: this file's name, .html)"),
+        "source": F(STR, "a linked report's HTML document instead, never copied: a path relative to the main "
+                         "checkout (absolute only in a central project); not with `file`"),
     }),
 }
 

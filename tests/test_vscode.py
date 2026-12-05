@@ -377,7 +377,8 @@ def test_the_extension_against_a_running_service(server, state, repo, monkeypatc
     plans = repo / "planning"
     (plans / "todo").mkdir(exist_ok=True)
     (plans / "draft" / "a.toml").rename(plans / "todo" / "a.toml")
-    env = {**os.environ, "WATERRISE_TEST_PORT": str(server), "WATERRISE_STATE_DIR": str(state)}
+    env = {**os.environ, "WATERRISE_TEST_PORT": str(server), "WATERRISE_STATE_DIR": str(state),
+           "WATERRISE_TEST_PYTHON": sys.executable}   # "Open in waterrise" runs this checkout's CLI with it
     r = subprocess.run([NODE, "--test", "--test-reporter=tap", "--test-timeout=60000", str(EXT / "test" / "extension.test.js")], capture_output=True, text=True,
                        encoding="utf-8", env=env, timeout=120)
     assert r.returncode == 0 and "# pass 1" in r.stdout, r.stdout + r.stderr

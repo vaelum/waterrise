@@ -78,7 +78,16 @@ every axis, and put the answer before the numbers. Never a credential in a
 report: `check` looks for them. A report is read-only in the page; the user
 comments on it through its sidecar like on any item, on the whole report or on
 an element they clicked in it. `status` and `list comments` name that element
-as `<tag> "its text" (css selector)`: change the report there.
+as `<tag> "its text" (css selector)`: change the report there. An HTML page the
+project already has (a benchmark's output, a generated chart) is linked, not
+copied: `waterrise open FILE` makes (or finds) the report whose `source` is
+that file, in the main checkout, and prints its URL; the page reads it from
+disk, with the files beside it and below. Link rather than store when the
+HTML is made by something else in the project and will be made again; store
+it when the report is the record. A comment on a linked report is answered by
+editing that file on disk: `status` names it (`[linked file: …]`), and for a
+plan, the comments on its reports are listed with it as `report-comment <h-id>
+<c…>`, which you reply to and resolve with the report's id.
 
 ## 3. Writing TOML that stays valid
 
@@ -133,6 +142,13 @@ steps. The user approves the plan as a whole before it leaves `draft/` (when
 - **A step is one checkable outcome**, owned by one side: `by = "agent"` or
   `by = "user"`. Split a step that both sides act on.
 - A user step says exactly what to do, where, and what to report back.
+  Put a command the user runs in a fenced code block: the page gives every
+  block a Copy button. When its manual action is one command that asks nothing (no password, no
+  prompt), give the step a `run` with it: the page shows it with ▶ Run, the
+  service runs it in the plan's checkout on the user's click, and its output
+  goes into the step's protocol, where you read it. The user still ticks the
+  step. Keep an interactive command in the step's `details` as a code block,
+  which the page lets the user copy.
 - `done_when` says how to tell it is done; `needs` names the decisions, steps
   or phases that come first (`needs = ["alerts", "s1-1", "p1"]`, or
   `p-4k7x2m/s2-1` in another item). A dropped step counts as finished:
@@ -169,6 +185,20 @@ replies from both of you. It is yours while the last word in it is the user's
 `waterrise resolve` it with what changed: that is a reply marked done, and the
 thread then waits on the user. Only the user resolves a thread, in the page; if
 they answer instead, it is yours again.
+
+- **A question with options.** `waterrise reply ID c… TEXT --option A --option B`
+  (`--multiple` for more than one) asks a question the user answers with a
+  click; the pick comes back as their next message, "Picked: B", or they
+  answer in their own words. Use it when the answer is one of a few choices.
+- **Files.** The user can attach images and other files to a message. `status`
+  and `list comments` give their paths (`[files: …]`): read them, they are part
+  of what the user said. They are kept on that machine only, and a file that
+  is not there is listed as missing.
+- **Comments without the plan's work.** `/waterrise-work-comments <item>` (the
+  waterrise MCP server's `work_comments` prompt) works only the comments on an
+  item, a plan, report, note or review, and waits for more; it starts no step,
+  runs no gate and moves nothing. `/waterrise-work-plan <plan>` works the
+  comments the same way, alongside the steps.
 
 **The chat.** A plan's page has a chat beside it: each message there starts a
 thread on the whole plan. Answer every one as above.
@@ -345,7 +375,7 @@ and all its worktrees read them there.
 | `waterrise move ID FOLDER` | move it, after checking the folder's rules |
 | `waterrise gate ID [STEP]` | exit 0 only if approved and unchanged |
 | `waterrise resolve ID COMMENT --note TEXT` | say a comment is handled, with what changed; the user resolves the thread |
-| `waterrise reply ID COMMENT TEXT` | answer in a comment's thread or the chat |
+| `waterrise reply ID COMMENT TEXT [--option LABEL ...] [--multiple]` | answer in a comment's thread or the chat; with options, a question the user answers with a click |
 | `waterrise assign ID NAME\|--none` | assign a plan to a worktree, or to none |
 | `waterrise worktree add NAME [--branch B] [--from REF] [--plan ID]` | a worktree in `worktrees/` |
 | `waterrise worktree list [--all] [--json]` | name, branch, clean or not, ahead/behind, path and plans |
@@ -354,6 +384,7 @@ and all its worktrees read them there.
 | `waterrise run ID STEP -- COMMAND ...` | run a command, its output into the step's protocol and the terminal |
 | `waterrise convert FILE` | a skeleton from a Markdown plan or an old HTML form |
 | `waterrise serve [--open]` | start or join the local service, register this repository, print the URL |
+| `waterrise open FILE [--title T] [--about ID] [--project SLUG\|PATH] [--open]` | the linked report on an HTML file in the project's main checkout: found, or made with a fresh id; prints its URL |
 | `waterrise service [status\|stop\|restart\|logs\|run]` | the service itself |
 | `waterrise projects [list\|add\|remove] [PATH] [--home repo\|central]` | the registered projects, and where each plans |
 | `waterrise projects worktrees [SLUG\|PATH] [DIR\|--default]` | the project's worktree folder on this machine: show it, set it over planning.toml, or drop it |
@@ -464,7 +495,8 @@ page; you commit nothing there yourself.
 |---|---|---|---|
 | `state` | `"draft"` \| `"finished"` | default `"finished"` | draft while it is being written; finished when it can be relied on |
 | `about` | reference |  | the plan it reports on; without it, a report on the project |
-| `file` | string |  | the HTML document, beside this file (default: this file's name, .html) |
+| `file` | string |  | a stored report's HTML document, beside this file (default: this file's name, .html) |
+| `source` | string |  | a linked report's HTML document instead, never copied: a path relative to the main checkout (absolute only in a central project); not with `file` |
 
 #### `[[decision]]` in a plan
 
@@ -514,6 +546,7 @@ page; you commit nothing there yourself.
 | `done_when` | string |  | how to tell it is done |
 | `commit` | string |  | the commit that did it |
 | `reason` | string |  | required when blocked or dropped |
+| `run` | string |  | a user step only: one non-interactive shell command for its manual action; the page's ▶ Run has the service run it in the plan's checkout, its output in the step's protocol |
 
 #### `[scope]`
 

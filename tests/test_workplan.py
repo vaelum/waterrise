@@ -1,4 +1,4 @@
-"""The work-plan MCP server: what counts as work, when a wait ends, the protocol.
+"""The waterrise MCP server: what counts as work, when a wait ends, the protocol.
 
 Most of it runs no waterrise: `status` is replaced by canned `waterrise status
 --json` output, shaped like waterrise/state.py's. The last tests run the real
@@ -269,7 +269,7 @@ def test_initialize_lists_tools_and_prompts():
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
         {"jsonrpc": "2.0", "id": 3, "method": "prompts/list"})
     assert init["result"]["protocolVersion"] == "2025-06-18"
-    assert init["result"]["serverInfo"]["name"] == "work-plan"
+    assert init["result"]["serverInfo"]["name"] == "waterrise"
     assert {t["name"] for t in tools["result"]["tools"]} == {"plan_status", "wait_for_plan"}
     assert prompts["result"]["prompts"][0]["name"] == "work_plan"
 
@@ -288,7 +288,7 @@ def test_an_unknown_method_is_an_error():
 
 
 def test_a_tool_error_is_returned_to_the_agent(monkeypatch):
-    def boom(spec, cwd):
+    def boom(spec, cwd, only=None):
         raise workplan.PlanError("no item p-zzzzzz")
     monkeypatch.setattr(workplan, "tool_status", boom)
     out = io.StringIO()
@@ -322,12 +322,12 @@ def test_the_server_starts_on_a_bare_interpreter():
 
 
 def test_the_work_plan_skill_inlines_the_servers_prompt():
-    # skills/work-plan is `/work-plan <plan>`; it must print the prompt's text,
+    # skills/waterrise-work-plan is `/waterrise-work-plan <plan>`; it must print the prompt's text,
     # reaching the server from the skill's directory, not keep a copy of it.
     root = REPO
-    skill = (root / "skills" / "work-plan" / "SKILL.md").read_text(encoding="utf-8")
+    skill = (root / "skills" / "waterrise-work-plan" / "SKILL.md").read_text(encoding="utf-8")
     assert '"${CLAUDE_SKILL_DIR}/../../waterrise/mcp/server.py" --prompt "$ARGUMENTS"' in skill
-    out = subprocess.run([BARE, "-I", str(root / "skills" / "work-plan" / ".." / ".."
+    out = subprocess.run([BARE, "-I", str(root / "skills" / "waterrise-work-plan" / ".." / ".."
                                               / "waterrise" / "mcp" / "server.py"), "--prompt", "cac:p-zha4jf"],
                          capture_output=True, text=True, timeout=30, check=True, encoding="utf-8")
     assert out.stdout == server.prompt_text("cac:p-zha4jf")
