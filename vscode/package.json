@@ -20,7 +20,8 @@
   ],
   "main": "./extension.js",
   "activationEvents": [
-    "onStartupFinished"
+    "onStartupFinished",
+    "onWebviewPanel:waterrise.page"
   ],
   "contributes": {
     "viewsContainers": {

@@ -89,3 +89,14 @@ webviews frame it (`frame-ancestors vscode-webview: vscode-file:`) and no web
 page. Through a remote connection the extension runs where the workspace is;
 the views work there, and the tab works when the forwarded port keeps its
 number.
+
+- **More than one tab.** Ctrl+click (Cmd+click on a Mac) or a middle click on a
+  link to another page opens it in a new tab; a right click on a link offers
+  "Open in new tab". A tab's title is `waterrise - <project>`, and the plan's
+  title after it on a plan's page; it follows the page you go to in it.
+- **Tabs come back** after a restart or Reload Window, on the page each last
+  showed.
+- **VS Code's keys work in a tab**: Ctrl+Shift+P, Ctrl+P, F1 and the rest. The
+  page passes them to VS Code; copy, paste, undo, select all and the keys that
+  move in a text box stay with the page.
+- **A right click on an id** (a plan's, a step's, a decision's) copies it.

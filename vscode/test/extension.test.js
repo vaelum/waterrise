@@ -70,6 +70,8 @@ test('the extension opens waterrise\'s pages, and answers nothing itself', { ski
   const nonce = tab.panel.webview.html.match(/script-src 'nonce-([^']+)'/)[1];
   assert.equal(tab.panel.webview.html.match(/<script/g).length, 1);
   assert.match(tab.panel.webview.html, new RegExp(`<script nonce="${nonce.replace(/[+/=]/g, '\\$&')}">`));
+  // VS Code's keys pressed in the page come back through the same relay.
+  assert.match(tab.panel.webview.html, /d\.wr === 'key'[^\n]*press\(d\)/);
 
   // "Start work plan": the page's ask opens Claude Code with the prompt typed in.
   vscode.externalCommands.add('claude-vscode.editor.open');
@@ -88,6 +90,41 @@ test('the extension opens waterrise\'s pages, and answers nothing itself', { ski
   const repoClick = projects.getTreeItem(repo).command;
   await vscode.commands.executeCommand(repoClick.command, ...repoClick.arguments);
   assert.equal(frameOf(lastPanel()), `${base}/r/demo/`);
+  // Tabs say waterrise and the project; a plan's tab, its title after.
+  assert.equal(lastPanel().panel.title, 'waterrise - demo');
+  assert.match(tab.panel.title, /^waterrise - demo · ./);
+
+  // After a restart or Reload Window the tab comes back from the state it kept.
+  const kept = JSON.parse(lastPanel().panel.webview.html.match(/let state = (.*);/)[1]);
+  assert.deepEqual(kept, { path: '/r/demo/', title: 'waterrise - demo', query: [] });
+  const fresh = { webview: { html: '', options: {}, onDidReceiveMessage() {} }, onDidDispose() {} };
+  fresh.reveal = () => vscode.shown.push({ kind: 'panel', title: fresh.title, panel: fresh });
+  await vscode.serializers.get('waterrise.page').deserializeWebviewPanel(fresh, { ...kept, path: '/', title: 'waterrise' });
+  const restoredTab = { panel: fresh };
+  assert.equal(frameOf(restoredTab), `${base}/`);
+  assert.equal(fresh.title, 'waterrise');
+  assert.equal(fresh.webview.options.enableScripts, true);
+
+  // A link followed in a tab moves it: its title follows the page, and the
+  // project's page opened again from the tree is a new tab, not this one.
+  const projectTab = vscode.shown.filter(s => s.kind === 'panel' && frameOf(s) === `${base}/r/demo/`).at(-1).panel;
+  projectTab.receive({ wr: 'at', path: '/r/demo/i/p-4k7x2m', title: 'waterrise - demo · moved' });
+  assert.equal(projectTab.title, 'waterrise - demo · moved');
+  // Ctrl+click, middle click or "Open in new tab" in a page: a tab of its own,
+  // even for a page a tab shows already.
+  const tabs = () => new Set(vscode.shown.filter(s => s.kind === 'panel').map(s => s.panel)).size;
+  const had = tabs();
+  await projectTab.receive({ wr: 'open', path: '/r/demo/i/p-4k7x2m', anchor: '' });
+  await until('the new tab', () => tabs() === had + 1);
+  assert.equal(frameOf(lastPanel()), `${base}/r/demo/i/p-4k7x2m`);
+  assert.match(lastPanel().panel.title, /^waterrise - demo · ./);
+  await projectTab.receive({ wr: 'open', path: '//elsewhere.example/x', anchor: '' });
+  assert.equal(tabs(), had + 1, 'not another site');
+  // An id right-clicked in a page: copied by the extension, and nothing but an id.
+  await projectTab.receive({ wr: 'copy', text: 'p-4k7x2m' });
+  assert.equal(vscode.shown.filter(s => s.kind === 'clipboard').at(-1).text, 'p-4k7x2m');
+  await projectTab.receive({ wr: 'copy', text: 'rm -rf /' });
+  assert.equal(vscode.shown.filter(s => s.kind === 'clipboard').at(-1).text, 'p-4k7x2m');
 
   // This folder's project, in one step; outside every project, the overview.
   const project = (await service.repos()).repos.find(r => r.slug === 'demo').path;

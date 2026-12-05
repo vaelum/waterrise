@@ -495,3 +495,20 @@ def test_the_prompt_says_how_to_use_several_agents():
         assert must in text, must
     docs = (REPO / "docs" / "04-working-with-an-agent.md").read_text(encoding="utf-8")
     assert "## Several agents" in docs and "only writer of the plan file" in docs
+
+
+def test_a_comment_in_the_page_ends_the_wait_within_a_second(fake, tmp_path):
+    # The page writes answers/<id>.json; the wait stats it twice a second and
+    # asks status only then, not on its 15 s poll (amos, 2026-12-05).
+    fake += [WAITING, _status(for_agent=[("comment", "c1", "Why?")])]
+    answers = tmp_path / "planning" / "answers"
+    answers.mkdir(parents=True)
+    clock = Clock()
+
+    def sleep(s):
+        clock.sleep(s)
+        if clock.t == 2.0:
+            (answers / "p-abc123.json").write_text("{}", encoding="utf-8")
+    out = workplan.tool_wait("p-abc123", None, 5, clock=clock, sleep=sleep, poll=15)
+    assert out.startswith("USER ACTED")
+    assert clock.t == 2.0

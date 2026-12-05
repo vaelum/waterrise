@@ -7,6 +7,35 @@ accepts an installed waterrise that is at least the pin, as long as the pin is
 not older than `OLDEST_PIN` (the oldest one it still serves; a release that
 breaks its callers raises it). Keep these sections accurate before tagging.
 
+## [2026.11.7]
+
+### Added
+
+- **An agent's comments come at once.** Claude Code's `PostToolUse` hook,
+  `waterrise hook post-tool-use`, tells the agent working a plan what the user
+  did in its page meanwhile, between two of its tool calls: a comment no
+  longer waits for the step the agent is on to end. It costs a few file reads
+  when there is nothing to tell; see docs/04-working-with-an-agent.md.
+- **The plan an agent is on shows.** The work-plan MCP server leaves a
+  heartbeat on every `plan_status` and `wait_for_plan`; the plan's card and
+  page show "working", or "waiting on you" while the agent waits. It goes when
+  the agent's session ends (the server holds a lock while it runs), or after an
+  hour without a call.
+- **More than one waterrise tab in VS Code.** Ctrl+click, a middle click or
+  "Open in new tab" (a right click) on a link opens the page in a new tab.
+  Tabs come back after a restart or Reload Window, on the page each last
+  showed, and are titled `waterrise - <project>` (and the plan's title).
+- **A right click on an id copies it**, with a message saying so.
+
+### Fixed
+
+- **VS Code's keys work in a waterrise tab.** Ctrl+Shift+P and every other
+  keybinding did nothing while a page had the focus: the page is a frame of
+  another origin, whose keys VS Code never heard. The page now passes them on.
+- **A waiting agent hears a comment within a second**, not up to 15 s later:
+  `wait_for_plan` looks at the plan's files twice a second and asks `status`
+  when they change.
+
 ## [2026.11.6]
 
 ### Fixed

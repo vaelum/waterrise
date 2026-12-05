@@ -105,6 +105,7 @@ from .state import compare_plans, compare_steps, decision_local, plan_approval, 
 from . import protocol as protocol_mod
 from . import selfupdate
 from . import worktrees as worktrees_mod
+from . import working as working_mod
 from .errors import WaterriseError
 from .types import (ID_RE, LOCAL_RE, PROTOCOLS_FOLDER, REPORTS_FOLDER, STATE_FOLDERS, jsonable, plan_hash,
                     plan_snapshot, step_hash, step_snapshot)
@@ -487,7 +488,12 @@ class _Watch:
     def walk(self) -> dict[str, tuple[str, str]]:
         sigs = {r["slug"]: _signatures(r) for r in self.registry.repos}
         reg = _etag(self.registry.path)
-        sigs[""] = (reg, reg)
+        # A plan an agent starts or stops working, or waits on: every page
+        # looks again (rare: not on every heartbeat, see working.signature).
+        on = working_mod.signature(working_mod.read())
+        if on:
+            sigs = {k: (a + "|" + on, b + "|" + on) for k, (a, b) in sigs.items()}
+        sigs[""] = (reg + on, reg + on)
         return sigs
 
     def _run(self, server) -> None:
@@ -598,6 +604,11 @@ def repo_view(entry: dict, *, deep: bool = True) -> dict:
         items.append(s)
         if s["for_user"]:
             waiting.append({"id": it.id, "title": it.title, "for_user": s["for_user"]})
+    # An agent on a plan now (working.py): from the work-plan MCP server's heartbeats.
+    on = working_mod.for_repo(entry["path"], [s.get("id") for s in items if s.get("id")], working_mod.read())
+    for s in items:
+        if s.get("id") in on:
+            s["working"] = on[s["id"]]
     out["items"] = items
     out["waiting"] = waiting
     out["legacy"] = f.legacy
@@ -742,6 +753,7 @@ def item_view(entry: dict, item_id: str) -> dict | None:
                      if x.file in (it.rel, f"answers/{it.id}.json") and x.level != "info"],
     }
     if it.kind == "plan":
+        view["working"] = working_mod.for_repo(entry["path"], [it.id], working_mod.read()).get(it.id)
         root = Path(entry["path"])
         known = worktrees_mod.read(root)
         view["worktree"] = worktrees_mod.where(root, f.assignment(item_id), known)
@@ -982,6 +994,10 @@ class Handler(BaseHTTPRequestHandler):
                     protocols = f / PROTOCOLS_FOLDER / it.id
                     paths += [reports, *sorted(reports.glob("*.toml")), protocols, *sorted(protocols.glob("*.md"))]
                 tag = _etag(*paths)
+                # An agent starting, stopping or waiting on it changes no file here.
+                on = working_mod.for_repo(entry["path"], [it.id], working_mod.read()).get(it.id)
+                if on:
+                    tag = tag[:-1] + "-" + on["state"] + '"'
                 if self.headers.get("If-None-Match") == tag:
                     return self._send(304, extra={"ETag": tag})
                 view = item_view(entry, api[3])

@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import client
+from .. import working
 from ..context import locate
 from ..folder import worktree_homes
 from ..install import command
@@ -43,6 +44,12 @@ from ..proc import hidden
 # How often a wait asks `planning status`. One status is a fraction of a second
 # of Python; the user clicking is minutes apart.
 POLL_SECONDS = float(os.environ.get("WORK_PLAN_POLL_SECONDS", "15"))
+
+# How often a wait looks whether the plan's files changed: a stat of a few
+# files and folders, so a comment in the page reaches a waiting agent in about
+# a second; `planning status` runs only when they changed (and every
+# POLL_SECONDS regardless, in case a change hides from the stats).
+QUICK_SECONDS = float(os.environ.get("WORK_PLAN_QUICK_SECONDS", "0.5"))
 
 # How long one wait blocks before it returns "nothing yet" and the agent calls
 # again. Short enough that no client's tool timeout is near it, long enough
@@ -397,6 +404,38 @@ def describe(plan: Plan, st: dict, a: Assessment, url: str | None, head: str) ->
 # --------------------------------------------------------------------------- #
 
 
+STATE_FOLDERS = ("draft", "todo", "in-progress", "done")
+
+
+def _planning_folders(plan: Plan, st: dict) -> list[Path]:
+    """Where the plan's file and its answers can be: the project's planning
+    folder as registered, and its worktree's when it lives in one."""
+    found = [next((e[2] for e in known_repos() if _key(e[1]) == _key(plan.repo)), plan.repo / "planning")]
+    if st.get("home"):
+        found.append(Path(st["home"]) / "planning")
+    return list(dict.fromkeys(found))
+
+
+def stamp(plan: Plan, st: dict) -> tuple:
+    """The plan's files as the disk has them: changes when the user does
+    anything in the page (answers/<id>.json is replaced on every write, a
+    card dragged to another lane is a rename) and when the plan is edited."""
+    out = []
+    try:
+        folders = _planning_folders(plan, st)
+    except Exception:  # noqa: BLE001 - no registry: the slow poll still runs
+        folders = [plan.repo / "planning"]
+    for top in folders:
+        for p in [top / "answers", top / "answers" / f"{plan.id}.json",
+                  *(top / f for f in STATE_FOLDERS), top / str(st.get("file") or "")]:
+            try:
+                r = os.stat(p)
+                out.append((str(p), r.st_mtime_ns, r.st_size))
+            except OSError:
+                out.append((str(p), None))
+    return tuple(out)
+
+
 def tool_status(spec: str, cwd: Path | None) -> str:
     plan = resolve(spec, cwd)
     st = status(plan)
@@ -406,7 +445,23 @@ def tool_status(spec: str, cwd: Path | None) -> str:
             "paused": "PAUSED: the user paused this plan in its page. Finish the step you are on, if any, "
                       "then start nothing new and call wait_for_plan until it is continued.",
             "done": "DONE: the plan is in done/."}[a.verdict]
+    _beat(plan, a.verdict, "working", st)
     return describe(plan, st, a, page_url(plan), head)
+
+
+def shown_keys(st: dict) -> list[str]:
+    """What the status says is for the agent, one string each: what the hook
+    compares to tell the agent only what is new (waterrise/hook.py)."""
+    return [f"{x.get('what')}|{x.get('local') or ''}|{x.get('text', '')}" for x in st.get("for_agent", [])]
+
+
+def _beat(plan: Plan, verdict: str, state: str, st: dict | None = None) -> None:
+    """Tell the pages an agent is on this plan (waterrise/working.py), and
+    the hook what the agent has been shown of it."""
+    if verdict == "done":
+        working.clear(plan.repo, plan.id)
+    else:
+        working.touch(plan.repo, plan.id, state, shown_keys(st) if st is not None else None)
 
 
 def tool_wait(spec: str, cwd: Path | None, minutes: float | None,
@@ -417,6 +472,7 @@ def tool_wait(spec: str, cwd: Path | None, minutes: float | None,
     poll = POLL_SECONDS if poll is None else poll
     st = status(plan)
     a = assess(st)
+    _beat(plan, a.verdict, "waiting" if a.verdict in ("waiting", "paused") else "working", st)
     if a.verdict not in ("waiting", "paused"):
         head = ("NOT WAITING: there is already something for you to do; do it, then wait."
                 if a.verdict == "work" else "DONE: the plan is in done/; there is nothing to wait for.")
@@ -427,10 +483,16 @@ def tool_wait(spec: str, cwd: Path | None, minutes: float | None,
     start = clock()
     deadline = start + minutes * 60
     failures = 0
+    quick = min(QUICK_SECONDS, poll) if poll > 0 else 0.0
+    seen, asked = stamp(plan, st), clock()
     while clock() < deadline:
         if cancelled():
             return "CANCELLED: the wait was cancelled by the client."
-        sleep(min(poll, max(0.0, deadline - clock())))
+        sleep(min(quick or poll, max(0.0, deadline - clock())))
+        now = stamp(plan, st)
+        if now == seen and clock() - asked < poll and clock() < deadline:
+            continue
+        seen, asked = now, clock()
         progress(clock() - start, minutes * 60)
         try:
             st = status(plan)
@@ -443,6 +505,7 @@ def tool_wait(spec: str, cwd: Path | None, minutes: float | None,
                 return f"ERROR: planning status keeps failing for {plan.label}:\n{e}"
             continue
         a = assess(st)
+        _beat(plan, a.verdict, "working" if a.verdict == "work" else "waiting", st)
         if a.verdict == "done":
             return describe(plan, st, a, url, "DONE: the plan moved to done/.")
         if a.verdict == "work":

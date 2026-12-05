@@ -11,6 +11,7 @@ const shown = [];        // { kind, ...what was shown }
 const commands = new Map();
 const settings = {};
 const views = {};
+const serializers = new Map();   // webview type → what restores its tabs
 
 function next(kind, info) {
   shown.push({ kind, ...info });
@@ -71,8 +72,9 @@ const vscode = {
     setStatusBarMessage: (msg) => { shown.push({ kind: 'status', msg }); },
     showTextDocument: async (doc) => { shown.push({ kind: 'document', file: doc.file }); return {}; },
     withProgress: async (opts, fn) => fn({ report() {} }),
+    registerWebviewPanelSerializer(type, s) { serializers.set(type, s); return { dispose() {} }; },
     createWebviewPanel(type, title, column, options) {
-      const p = { title, options, webview: { html: '', onDidReceiveMessage(fn) { p.receive = fn; } }, onDidDispose() {} };
+      const p = { title, options, webview: { html: '', onDidReceiveMessage(fn) { p.receive = fn; } }, onDidDispose() {}, dispose() { p.disposed = true; } };
       p.reveal = () => shown.push({ kind: 'panel', title: p.title, panel: p });   // an open tab, shown again
       shown.push({ kind: 'panel', title, panel: p });
       return p;
@@ -104,4 +106,4 @@ Module._resolveFilename = function (request, ...rest) {
   return resolve.call(this, request, ...rest);
 };
 
-module.exports = Object.assign(vscode, { answers, shown, registered: commands, settings, views, externalCommands });
+module.exports = Object.assign(vscode, { answers, shown, registered: commands, settings, views, externalCommands, serializers });

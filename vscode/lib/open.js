@@ -33,9 +33,12 @@ class Opener {
     return this.store.workspacePaths().filter(f => m.isHere(node.repo, [f])).map(f => 'at=' + encodeURIComponent(f.path));
   }
 
+  /** The tab's title: `waterrise - <project>`, and the plan's title after it on a plan's page. */
   title(node) {
-    if (node.id) return (node.it && node.it.title) || node.id;
-    return (node.repo && (node.repo.name || node.repo.slug)) || node.slug;
+    const repo = node.repo || this.store.repo(node.slug);
+    const project = (repo && (repo.name || repo.slug)) || node.slug;
+    if (node.id) return `waterrise - ${project} · ${(node.it && node.it.title) || node.id}`;
+    return `waterrise - ${project}`;
   }
 
   /** A project's or plan's page, where `waterrise.openItemsIn` says. */
@@ -44,6 +47,22 @@ class Opener {
     const where = vscode.workspace.getConfiguration('waterrise').get('openItemsIn', 'editor');
     if (where === 'browser') return this.openInBrowser(node);
     return panel.open(this.service, this.pagePath(node), this.title(node), undefined, this.query(node));
+  }
+
+  /**
+   * One of waterrise's pages, by its path, in a new tab (asked by a page): its
+   * title from what this window knows of the project and the plan.
+   */
+  async openPathInNewTab(pagePath, anchor) {
+    if (typeof pagePath !== 'string' || !/^\/(?!\/)/.test(pagePath)) return;
+    const [, slug, , id] = pagePath.match(/^\/r\/([^/]+)\/(?:([imf])\/([^/]+))?/) || [];
+    let title = 'waterrise';
+    if (slug) {
+      const s = decodeURIComponent(slug), repo = this.store.repo(s);
+      const it = id && repo && (repo.items || []).find(i => i.id === decodeURIComponent(id));
+      title = this.title({ slug: s, repo, id: id && decodeURIComponent(id), it });
+    }
+    return panel.open(this.service, pagePath, title, anchor || undefined, [], true);
   }
 
   /** An item's page at one of its comment threads. */

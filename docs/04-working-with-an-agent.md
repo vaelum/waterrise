@@ -50,6 +50,18 @@ claude mcp add --scope user work-plan -- python3 "$PWD/waterrise/mcp/server.py"
 The work-plan skill runs the server from its own folder's checkout, so link
 it rather than copy it.
 
+So that a comment reaches an agent in the middle of a long step, and not only
+before the next one, add waterrise's hook to `~/.claude/settings.json`:
+
+```json
+{"hooks": {"PostToolUse": [{"hooks": [{"type": "command", "command": "waterrise hook post-tool-use"}]}]}}
+```
+
+It runs after every tool call. While this session's agent works a plan, and
+something new for it was done in the plan's page, it adds that to the agent's
+context, and the agent deals with it before it goes on; otherwise it says
+nothing, and costs a few file reads.
+
 ## While it works
 
 A plan's page is where you steer the agent working it with `/work-plan`:
@@ -61,6 +73,9 @@ A plan's page is where you steer the agent working it with `/work-plan`:
   whole plan, so the agent gets it at once; it answers under your message
   (`waterrise reply`), makes the change, and marks it done with what changed. A
   message sent while no agent works the plan waits for the next one.
+- **Working, or waiting on you**: a plan an agent is on right now has a
+  marker on its card and its page, pulsing while the agent works and amber
+  while it waits for you. It goes when the agent's session ends.
 - **Progress, the timeline and the protocols**: the side panel shows each
   phase and step as it goes, the plan's timeline its log and every note newest
   first, and the step being worked on has its protocol open and following.

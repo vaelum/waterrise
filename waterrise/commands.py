@@ -1153,6 +1153,9 @@ def nodes() -> list[Node]:
              args=[arg("file")], func=cmd_convert),
         Node("schema", "write the JSON Schema editors validate against", func=cmd_schema),
         Node("guide", "print the agent guide of this waterrise version", func=cmd_guide),
+        Node("hook", "Claude Code's PostToolUse hook: tells the agent working a plan what the user did in its "
+                     "page meanwhile (reads the event on stdin; __main__ runs it before parsing)",
+             args=[arg("event", choices=("post-tool-use",))], func=lambda ctx, args: 0),
         Node("serve", "start the local service if needed, register this repository, print its URL",
              args=[arg("--port", type=int, help=f"only when starting it (default {client.DEFAULT_PORT}, "
                                                  f"or ${client.PORT_ENV})"),

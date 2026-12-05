@@ -108,7 +108,17 @@ function activate(context) {
   // "Start work plan" in a plan's page (amos, 2026-11-29): a new Claude Code
   // tab with the work-plan MCP prompt typed in; the user sends it. Claude
   // Code's own command takes the prompt as its second argument.
-  panel.onMessage(msg => startWorkPlan(msg && msg.slug, msg && msg.id));
+  // A link Ctrl+clicked, middle-clicked or "Open in new tab" in a page: that
+  // page in a tab of its own (amos, 2026-12-05).
+  panel.onMessage(msg => {
+    if (!msg) return;
+    if (msg.wr === 'work-plan') return startWorkPlan(msg.slug, msg.id);
+    if (msg.wr === 'open') return opener.openPathInNewTab(msg.path, msg.anchor);
+    // An id right-clicked in a page: the webview's frame has no clipboard of its own.
+    if (msg.wr === 'copy' && typeof msg.text === 'string' && /^[\w./-]{1,100}$/.test(msg.text)) return vscode.env.clipboard.writeText(msg.text);
+  });
+  // Its tabs come back after a restart or Reload Window.
+  context.subscriptions.push(vscode.window.registerWebviewPanelSerializer(panel.TYPE, panel.restorer(service)));
   async function startWorkPlan(slug, id) {
     if (typeof id !== 'string' || !/^p-[0-9a-z]{6}$/.test(id)) return;
     const repo = store.repo(slug);

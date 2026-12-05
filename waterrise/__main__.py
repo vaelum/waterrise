@@ -70,6 +70,13 @@ def main(argv: list[str] | None = None, *, cwd: Path | None = None) -> int:
         ui.plain(f"waterrise {__version__}")
         return 0
 
+    # Claude Code's hook (hook.py), run after every tool call of every session:
+    # straight there, without the parser or a project, and never an error
+    # (exit 2 would block the agent).
+    if argv[:1] == ["hook"]:
+        from . import hook
+        return hook.main(argv[1:])
+
     from .commands import nodes
 
     parser = build_parser(nodes())

@@ -120,6 +120,104 @@
     };
   }
 
+  // VS Code's keys in its tab (Ctrl+Shift+P, Ctrl+P, F1, …): VS Code hears
+  // only the keys pressed in its webview's own document, never in this frame,
+  // so shortcut-shaped keys the page leaves alone go to the tab's relay
+  // (vscode/lib/panel.js), which presses them there. Editing keys stay here.
+  if (IN_VSCODE) {
+    const OWN = new Set(['a', 'c', 'v', 'x', 'z', 'y']);
+    const EDITING = /^(Arrow\w+|Home|End|PageUp|PageDown|Backspace|Delete|Enter|Tab|Escape)$/;
+    const forward = (e) => {
+      if (e.defaultPrevented || e.isComposing) return;
+      if (['Control', 'Shift', 'Alt', 'AltGraph', 'Meta'].includes(e.key)) return;
+      const fkey = /^F\d{1,2}$/.test(e.key);
+      if (!fkey && !e.ctrlKey && !e.metaKey && !e.altKey) return;
+      // AltGr types characters (@, €, { on many layouts), as does Option on a Mac.
+      if (e.getModifierState && e.getModifierState('AltGraph')) return;
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && OWN.has(String(e.key).toLowerCase())) return;
+      if (typing() && (EDITING.test(e.key) || (e.altKey && !e.ctrlKey && !e.metaKey))) return;
+      window.parent.postMessage({ wr: 'key', type: e.type, key: e.key, code: e.code, keyCode: e.keyCode,
+        ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, altKey: e.altKey, metaKey: e.metaKey, repeat: e.repeat }, '*');
+      // Not also done here (Ctrl+P would print, Ctrl+S save the page).
+      if (e.type === 'keydown') e.preventDefault();
+    };
+    window.addEventListener('keydown', forward);
+    window.addEventListener('keyup', forward);
+
+    // More than one tab (amos, 2026-12-05): Ctrl+click (Cmd on a Mac) or a
+    // middle click on a link to another of waterrise's pages opens it in a new
+    // VS Code tab; a right click offers the same. The extension opens it.
+    const ownPage = (e) => {
+      const a = e.target && e.target.closest && e.target.closest('a[href]');
+      if (!a || a.target === '_blank') return null;
+      const u = new URL(a.href, location.href);
+      return u.origin === location.origin && u.pathname !== location.pathname ? u : null;
+    };
+    const newTab = (u) => window.parent.postMessage({ wr: 'open', path: u.pathname, anchor: u.hash.slice(1) }, '*');
+    document.addEventListener('click', (e) => {
+      if (!(e.ctrlKey || e.metaKey) || e.button !== 0) return;
+      const u = ownPage(e); if (!u) return;
+      e.preventDefault(); e.stopPropagation(); newTab(u);
+    }, true);
+    document.addEventListener('auxclick', (e) => {
+      if (e.button !== 1) return;
+      const u = ownPage(e); if (!u) return;
+      e.preventDefault(); newTab(u);
+    }, true);
+    let menu = null;
+    const closeMenu = () => { if (menu) { menu.remove(); menu = null; } };
+    document.addEventListener('contextmenu', (e) => {
+      closeMenu();
+      const u = ownPage(e); if (!u) return;
+      e.preventDefault();
+      const item = (label, fn) => h('button', { type: 'button', role: 'menuitem', onclick: () => { closeMenu(); fn(); } }, label);
+      menu = h('div', { class: 'link-menu', role: 'menu' },
+        item('Open in new tab', () => newTab(u)), item('Open', () => { location.href = u.href; }));
+      document.body.append(menu);
+      const r = menu.getBoundingClientRect();
+      menu.style.left = Math.max(4, Math.min(e.clientX, innerWidth - r.width - 4)) + 'px';
+      menu.style.top = Math.max(4, Math.min(e.clientY, innerHeight - r.height - 4)) + 'px';
+      menu.querySelector('button').focus();
+    });
+    document.addEventListener('mousedown', (e) => { if (menu && !menu.contains(e.target)) closeMenu(); }, true);
+    document.addEventListener('keydown', (e) => { if (menu && e.key === 'Escape') { e.preventDefault(); closeMenu(); } }, true);
+    window.addEventListener('blur', closeMenu);
+    window.addEventListener('scroll', closeMenu, true);
+  }
+
+  // A right click on an id (a plan's, a step's, a decision's) copies it
+  // (amos, 2026-12-05). VS Code's webview gives this frame no clipboard: there
+  // the extension copies it.
+  const ID_TEXT = /^[\w.\/-]{1,100}$/;
+  window.addEventListener('contextmenu', (e) => {
+    const t = e.target && e.target.closest && e.target.closest('.id, .crumbs [aria-current="page"]');
+    const text = t && t.textContent.trim();
+    if (!text || !ID_TEXT.test(text) || (t.matches('.crumbs *') && !/^[a-z]+-[0-9a-z]{6}$/.test(text))) return;
+    e.preventDefault(); e.stopPropagation();
+    const done = () => toast(text + ' copied');
+    if (IN_VSCODE) { window.parent.postMessage({ wr: 'copy', text }, '*'); done(); return; }
+    navigator.clipboard.writeText(text).then(done, () => toast('Could not copy ' + text));
+  }, true);
+
+  // The page's title, and in VS Code its tab's: the tab follows the page
+  // shown in it, and comes back on it after a restart.
+  function setTitle(t) {
+    document.title = t;
+    if (IN_VSCODE) window.parent.postMessage({ wr: 'at', path: location.pathname, title: t }, '*');
+  }
+
+  // An agent on the plan now (amos, 2026-12-05): the work-plan MCP server's
+  // heartbeat, gone when the agent's session ends (waterrise/working.py).
+  function workingChip(w, long) {
+    if (!w) return null;
+    const waiting = w.state === 'waiting';
+    const since = w.at ? new Date(w.at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+    return h('span', { class: 'working-chip ' + w.state,
+      title: (waiting ? 'An agent is waiting on you in this plan' : 'An agent is working this plan') + (since ? ` (last heard ${since})` : '') },
+      h('span', { class: 'working-dot', 'aria-hidden': 'true' }),
+      waiting ? (long ? 'agent waiting on you' : 'waiting on you') : (long ? 'agent working on it' : 'working'));
+  }
+
   function back(href) { return h('a', { class: 'back', href }, 'Back'); }
 
   function poll(fn, ms) {
@@ -241,7 +339,7 @@
 
   async function viewIndex() {
     setCrumbs([]);
-    document.title = 'waterrise';
+    setTitle('waterrise');
     bar.hidden = true;
     // The project the waiting list shows ('' for all). Remembered per browser.
     let only = '';
@@ -413,7 +511,7 @@
       let r;
       try { r = await api('GET', `/api/r/${slug}`); say(''); } catch (e) { say(e.message, true); return; }
       if (typing() || drag) return;
-      document.title = r.name + ' · waterrise';
+      setTitle('waterrise - ' + r.name);
       setCrumbs([{ text: r.name }]);
       const out = [back('/'), h('h1', {}, r.name), h('p', { class: 'where' }, r.path + (r.branch ? ' (' + r.branch + ')' : ''))];
       if (r.home === 'central') out.push(h('p', { class: 'muted small' }, 'Plans centrally, in ', h('span', { class: 'mono' }, r.planning), '.'));
@@ -682,8 +780,8 @@
           try { await api('PUT', `/api/r/${slug}/pause/${it.id}`, { paused: !it.paused }); } catch (err) { toast(err.message); }
           load();
         } }, it.paused ? '▶' : '⏸') : null;
-      const card = h(inLane ? 'li' : 'div', { class: 'card item-card' + (it.paused ? ' paused' : ''), 'data-id': it.id },
-        h('div', { class: 'card-head' }, inLane ? handle(it) : null, badge(it.kind, 'muted'), h('span', { class: 'id' }, it.id), toggle),
+      const card = h(inLane ? 'li' : 'div', { class: 'card item-card' + (it.paused ? ' paused' : '') + (it.working ? ' worked ' + it.working.state : ''), 'data-id': it.id },
+        h('div', { class: 'card-head' }, inLane ? handle(it) : null, badge(it.kind, 'muted'), workingChip(it.working), h('span', { class: 'id' }, it.id), toggle),
         h('a', { class: 'title', href: `/r/${slug}/i/${it.id}`, draggable: 'false' }, mdi(it.title)));
       if (it.steps.total) {
         card.append(h('div', { class: 'progress-line' }, h('div', { class: 'progress' }, h('span', { style: null })),
@@ -845,13 +943,14 @@
 
     function render() {
       const v = view, d = v.data, ans = v.answers || {};
-      document.title = d.title + ' · waterrise';
+      setTitle('waterrise - ' + v.repo.name + ' · ' + d.title);
       const state = v.kind === 'note' || v.kind === 'report' ? d.state || 'finished' : v.folder;
       setCrumbs([{ text: v.repo.name, href: `/r/${slug}/` }, { text: v.id }], { kind: v.kind, state });
       setWorkPlan(slug, v);
       if (v.kind === 'report') return renderReport(v);
       const out = [back(`/r/${slug}/`)];
       out.push(h('h1', {}, d.title));
+      if (v.working) out.push(h('p', { class: 'working-line' }, workingChip(v.working, true)));
       if (d.summary) out.push(h('p', { class: 'lede' }, mdi(d.summary)));
       // The plan's reports, first after the summary (where, amos 2026-10-24):
       // every one of its own, broken and missing ones as such, never left out.
