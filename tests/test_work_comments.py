@@ -53,13 +53,14 @@ def test_both_prompts_share_the_comment_rules():
     msgs = []
     srv = server.Server(out=type("W", (), {"write": lambda s, x: msgs.append(x), "flush": lambda s: None})())
     srv.handle({"jsonrpc": "2.0", "id": 1, "method": "prompts/list"})
-    assert [p["name"] for p in json.loads(msgs[-1])["result"]["prompts"]] == ["work_plan", "work_comments"]
+    assert [p["name"] for p in json.loads(msgs[-1])["result"]["prompts"]] == ["work_plan", "work_comments", "work_app_thread", "fix_check"]
     srv.handle({"jsonrpc": "2.0", "id": 2, "method": "prompts/get",
                 "params": {"name": "work_comments", "arguments": {"item": "h-abc123"}}})
     assert json.loads(msgs[-1])["result"]["messages"][0]["content"]["text"] == text
     srv.handle({"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
     tools = json.loads(msgs[-1])["result"]["tools"]
-    assert all(t["inputSchema"]["properties"]["only"]["enum"] == ["comments"] for t in tools)
+    waits = [t for t in tools if t["name"] in ("plan_status", "wait_for_plan")]
+    assert len(waits) == 2 and all(t["inputSchema"]["properties"]["only"]["enum"] == ["comments"] for t in waits)
 
 
 def test_the_work_comments_skill_inlines_the_servers_prompt():

@@ -13,8 +13,14 @@
 | `waterrise show ID` | an item as text |
 | `waterrise move ID FOLDER` | move it, after checking the folder's rules |
 | `waterrise gate ID [STEP]` | exit 0 only if approved and unchanged |
-| `waterrise resolve ID COMMENT --note TEXT` | mark a comment handled |
+| `waterrise resolve ID COMMENT --note TEXT [--wontfix]` | mark a comment handled; `--wontfix` when nothing was changed on purpose, the note saying why |
+| `waterrise claim ID COMMENT [--agent NAME] [--take\|--release]` | an agent takes a thread to work it, so no other agent does |
+| `waterrise lease ID COMMENT FILE... [--agent NAME] [--release]` | an agent takes the files a thread's change will touch, so no other thread's agent edits them |
 | `waterrise reply ID COMMENT TEXT [--option LABEL ...] [--multiple]` | answer a comment or a chat message, without marking it handled; with options, a question you answer with a click |
+| `waterrise app add NAME --url URL [--root DIR] [--run COMMAND] [--ready URL]` | a new app item, for comments on a running app ([Comments on a running app](07-apps.md)) |
+| `waterrise app init ID --vite [--to PATH]` | write the Vite plugin into the project, or update it, and make the app's token |
+| `waterrise app token ID [--rotate]` | make the app's token for its dev server, or say where it is |
+| `waterrise app import ID DIR` | bring in the comments of yeet's UI comments dev mode |
 | `waterrise assign ID NAME\|--none` | assign a plan to a worktree, or to none |
 | `waterrise worktree add NAME [--branch B] [--from REF] [--plan ID]` | a worktree in the project's worktree folder (`worktrees/` by default) |
 | `waterrise worktree list [--all] [--json]` | name, branch, clean or not, ahead/behind, path and plans |

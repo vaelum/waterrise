@@ -20,14 +20,15 @@ import re
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from . import layout
 from .context import prog, short
 from .folder import Folder, Item
 from .state import (DONE_STEP, decision_local, decision_state, plan_approval, satisfied,
                     step_approval, summarize)
-from .types import (ASSIGNMENTS_FILE, FORMAT, ID_RE, KIND_OF_LETTER, LOCAL_RE, NOTES_FOLDER, PROTOCOLS_FOLDER, REPORTS_FOLDER,
-                    STATE_FOLDERS, Problem)
+from .types import (APPS_FOLDER, ASSIGNMENTS_FILE, FORMAT, ID_RE, KIND_OF_LETTER, LOCAL_RE, NOTES_FOLDER, PROTOCOLS_FOLDER, REPORTS_FOLDER,
+                    STATE_FOLDERS, TITLE_MAX, Problem)
 from .proc import hidden
 
 # kind -> folders it may be in
@@ -37,6 +38,7 @@ ALLOWED = {
     "review": ("draft", "in-progress", "done"),
     "note": (NOTES_FOLDER,),
     "report": (REPORTS_FOLDER,),
+    "app": (APPS_FOLDER,),
 }
 
 # A report's document is opened in a sandboxed frame whose CSP allows nothing
@@ -97,7 +99,7 @@ class Report:
 
     def closing(self) -> str:
         # Reports only once there are some, so a folder without them reads as it always did.
-        folders = (*STATE_FOLDERS, NOTES_FOLDER) + ((REPORTS_FOLDER,) if self.counts.get(REPORTS_FOLDER) else ())
+        folders = (*STATE_FOLDERS, NOTES_FOLDER) + tuple(k for k in (REPORTS_FOLDER, APPS_FOLDER) if self.counts.get(k))
         parts = " · ".join(f"{k} {self.counts.get(k, 0)}" for k in folders)
         user = self.folder.user
         tail = []
@@ -259,7 +261,7 @@ def folder_rules(item: Item, folder_name: str, ans: dict, *, plan_approval_requi
     why: list[str] = []
     kind = item.kind
     if kind in ALLOWED and folder_name not in ALLOWED[kind]:
-        why.append(f"a {kind} belongs in {', '.join(ALLOWED[kind])}, not {folder_name}/")
+        why.append(f"{'an' if kind == 'app' else 'a'} {kind} belongs in {', '.join(ALLOWED[kind])}, not {folder_name}/")
         return why
     open_decisions = [decision_local(item, d) for d in item.decisions() if not d.get("resolved")]
     if kind == "plan":
@@ -430,7 +432,9 @@ def _check_report(report: Report, folder: Folder, item: Item, ids: dict[str, Ite
         if not doc.resolve().is_relative_to(item.path.parent.resolve()):
             report.add(rel, "error", f"file = {data.get('file')!r} is outside {REPORTS_FOLDER}/")
             return
-        shown = doc.relative_to(folder.root).as_posix()
+        # A report that lives in a worktree has its document in that worktree's
+        # planning folder, not the main one: name it from its own home.
+        shown = doc.relative_to(item.home.planning if item.home else folder.root).as_posix()
         if not doc.is_file():
             report.add(rel, "error", f"its document {shown} does not exist")
             return
@@ -462,6 +466,119 @@ def _check_report(report: Report, folder: Folder, item: Item, ids: dict[str, Ite
 # page asks for its check on every load, so the service reads each once rather
 # than on every request (p-pw7ft8 s3-3). Within one command it changes nothing.
 _SCANS: dict[Path, tuple[tuple, bool, tuple[int, ...]]] = {}
+
+
+LOOPBACK = ("localhost", "127.0.0.1", "::1")
+
+
+def app_source_root(item: Item, folder: Folder | None = None) -> tuple[Path | None, str | None]:
+    """An app's `source_root`, resolved against the main checkout: (the
+    folder, None), or (None, why it is refused). Like a linked report's
+    `source`, it may not leave the checkout."""
+    raw = item.data.get("source_root", ".")
+    if not isinstance(raw, str) or not raw.strip():
+        return None, "source_root is empty; it names a folder in the main checkout (. for the checkout)"
+    if Path(raw).is_absolute() or raw.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", raw):
+        return None, f"source_root = {raw!r} is absolute; it is relative to the main checkout"
+    planning = folder.root if folder is not None else _planning_of(item)
+    base = _main_checkout(planning, folder.repo if folder is not None else None)
+    if base is None:
+        return None, f"source_root = {raw!r}: this central project's checkout is not known (not registered)"
+    target = Path(os.path.normpath(base / raw))
+    if not target.is_relative_to(base):
+        return None, f"source_root = {raw!r} goes up out of the main checkout"
+    return target, None
+
+
+def _check_app(report: Report, folder: Folder, item: Item) -> None:
+    rel, data = item.rel, item.data
+    urls = data.get("urls")
+    if isinstance(urls, list):
+        line = item.line_of(Problem("error", "", "urls"))
+        if not urls:
+            report.add(rel, "error", "urls is empty; it names where the app runs (http://localhost:1420)", line)
+        for u in urls:
+            if not isinstance(u, str):
+                continue
+            parts = urlsplit(u)
+            try:
+                parts.port
+            except ValueError:
+                report.add(rel, "error", f"url {u!r} has a port that is not a number", line)
+                continue
+            if parts.scheme not in ("http", "https") or not parts.hostname:
+                report.add(rel, "error", f"url {u!r} is not an http(s) address with a host", line)
+            elif parts.hostname not in LOOPBACK and not parts.hostname.startswith("127."):
+                report.add(rel, "warn", f"url {u!r} is not on this machine; comments come only from a dev "
+                                        "server on localhost", line)
+    where, why = app_source_root(item, folder)
+    if why:
+        report.add(rel, "error", why, item.line_of(Problem("error", "", "source_root")))
+    elif where is not None and not where.is_dir():
+        report.add(rel, "warn", f"source_root = {data.get('source_root', '.')!r} is not a folder in the main checkout",
+                   item.line_of(Problem("warn", "", "source_root")))
+    _check_app_run(report, item)
+    _check_app_plugin(report, folder, item)
+
+
+RESTART_LIMITS = {"restart_countdown": (3, 120), "restart_snooze": (10, 3600), "max_agents": (1, 16)}
+
+
+def _check_app_run(report: Report, item: Item) -> None:
+    """run, build, ready and the restart timings (p-waaxaw s6-1)."""
+    d = item.data
+    for key in ("run", "ready", "check"):
+        v = d.get(key)
+        if isinstance(v, str) and not v.strip():
+            report.add(item.rel, "error", f"{key} is empty; leave it out instead",
+                       item.line_of(Problem("error", "", key)))
+    build = d.get("build")
+    if isinstance(build, list) and (not build or any(not x.strip() for x in build if isinstance(x, str))):
+        report.add(item.rel, "error", "build has an empty command", item.line_of(Problem("error", "", "build")))
+    if build and not d.get("run"):
+        report.add(item.rel, "warn", "build is set but run is not: a build only happens before a restart",
+                   item.line_of(Problem("warn", "", "build")))
+    ready = d.get("ready")
+    if isinstance(ready, str) and ready.strip():
+        parts = urlsplit(ready)
+        try:
+            parts.port
+            ok = parts.scheme in ("http", "https") and bool(parts.hostname)
+        except ValueError:
+            ok = False
+        if not ok:
+            report.add(item.rel, "error", f"ready = {ready!r} is not an http(s) address with a host",
+                       item.line_of(Problem("error", "", "ready")))
+    for key, (lo, hi) in RESTART_LIMITS.items():
+        v = d.get(key)
+        if isinstance(v, int) and not isinstance(v, bool) and not lo <= v <= hi:
+            report.add(item.rel, "error", f"{key} = {v}: give between {lo} and {hi}"
+                                          + ("" if key == "max_agents" else " seconds"),
+                       item.line_of(Problem("error", "", key)))
+
+
+def _check_app_plugin(report: Report, folder: Folder, item: Item) -> None:
+    """The vendored dev-server plugin: there, and not behind this waterrise."""
+    from . import __version__
+    from . import apps as apps_mod
+    raw = item.data.get("plugin")
+    if not isinstance(raw, str) or not raw.strip():
+        return
+    line = item.line_of(Problem("warn", "", "plugin"))
+    base = _main_checkout(folder.root, folder.repo)
+    target = Path(os.path.normpath(base / raw)) if base is not None and not Path(raw).is_absolute() else None
+    if target is None or not target.is_relative_to(base):
+        report.add(item.rel, "error", f"plugin = {raw!r} is not a file in the main checkout", line)
+        return
+    head = apps_mod.plugin_header(target)
+    again = f"{prog()} app init --vite {item.id}"
+    if not target.is_file():
+        report.add(item.rel, "warn", f"plugin = {raw!r} is not there; {again} writes it", line)
+    elif head is None:
+        report.add(item.rel, "warn", f"plugin = {raw!r} has no waterrise header, so its version is not known", line)
+    elif apps_mod.version_key(head[1]) < apps_mod.version_key(__version__):
+        report.add(item.rel, "warn", f"plugin = {raw!r} is waterrise {head[1]}'s; {again} updates it to "
+                                     f"{__version__}'s", line)
 
 
 def _protocol_scan(path: Path) -> tuple[bool, tuple[int, ...]]:
@@ -520,6 +637,11 @@ def _check_item_content(report: Report, item: Item, ids: dict[str, Item], ans: d
     if isinstance(data.get("created"), _dt.date) and isinstance(data.get("updated"), _dt.date) \
             and data["updated"] < data["created"]:
         report.add(rel, "warn", "updated is earlier than created")
+
+    title = data.get("title")
+    if item.kind == "plan" and isinstance(title, str) and len(title) > TITLE_MAX:
+        report.add(rel, "warn", f"the title is {len(title)} characters; a plan's title is at most {TITLE_MAX}",
+                   item.line_of(Problem("warn", "", "title")))
 
     # ---- ids ----
     iid = item.id
@@ -837,6 +959,8 @@ def run(folder: Folder, *, today: _dt.date | None = None, git: bool = True, prot
                                  and ID_RE.match(r)]
         if it.kind == "report":
             _check_report(report, folder, it, ids)
+        if it.kind == "app":
+            _check_app(report, folder, it)
         if it.kind == "plan" and it.id and protocols:
             _check_protocols(report, folder, it)
 

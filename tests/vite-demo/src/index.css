@@ -1,0 +1,12 @@
+/* Geist, bundled with its licence (SIL OFL, geist.LICENSE.txt); no network fonts. */
+@font-face {
+  font-family: "Geist";
+  src: url("./geist.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+body {
+  font-family: "Geist", system-ui, sans-serif;
+}

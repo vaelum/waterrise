@@ -1,6 +1,7 @@
 #:schema {schema}
 kind = "plan"
 id = "{id}"
+# At most 30 characters: it is the card's and the tab's name.
 title = "{title}"
 summary = "One or two sentences: what this plan does and why."
 created = {today}

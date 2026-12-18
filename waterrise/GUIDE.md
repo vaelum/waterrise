@@ -22,6 +22,7 @@ planning/
   done/           finished, kept as the record
   notes/          context several items share; `state` in the file: draft or finished
   reports/        HTML reports and their sidecars (`<name>.toml` + `<name>.html`); `state` as notes
+  apps/           running web apps whose elements are commented on (`waterrise app add`); `state` as notes
   answers/        <id>.json: the user's answers and approvals — never yours to write
   assignments.json which worktree each plan belongs to (`waterrise assign`) — never yours to write
   protocols/      <plan id>/<step>.md: what was noted and run for each step; never committed
@@ -33,7 +34,7 @@ planning/
   `waterrise move <id> <folder>`, which checks the target
   folder's rules first and then runs `git mv`.
 - **Each item is one TOML file** with a `kind`: `plan`, `decision`, `review`,
-  `note` or `report`. The file name is a readable slug and may change.
+  `note`, `report` or `app`. The file name is a readable slug and may change.
 - **The `id` is the identity** and never changes: `p-3p758x` is the kind's
   letter and six base32 characters. `waterrise new` makes it; never invent,
   edit or reuse one. The answers file, the page's URL and every reference
@@ -55,6 +56,7 @@ planning/
 | findings of a review or an audit, to be triaged and handed to plans | `review` |
 | context several items read first: ground rules, a data model, research | `note` |
 | what you measured, compared or investigated, with numbers, tables or charts | `report` |
+| a web app in development, whose elements the user comments on while it runs | `app` |
 
 `waterrise new plan <name>` (or `decision`, `review`, `note`, `report`)
 writes the item from its template with a fresh id. Fill it in, then run
@@ -88,6 +90,41 @@ it when the report is the record. A comment on a linked report is answered by
 editing that file on disk: `status` names it (`[linked file: …]`), and for a
 plan, the comments on its reports are listed with it as `report-comment <h-id>
 <c…>`, which you reply to and resolve with the report's id.
+
+**Apps.** An app item (`a-…`, in `apps/`) is a web app in development whose
+elements the user comments on while it runs: `waterrise app add NAME --url
+URL [--run COMMAND]` makes one, and `waterrise app init <a-id> --vite` puts
+the comment client into a Vite dev server. Each comment is a thread like any
+other, with an anchor: the source line its element was written at first
+(`data-ui-src`), the components around it, its styles, the page and a
+picture. `waterrise show <a-id> <c…>` prints all of it, and the MCP tool
+`app_look` shows the element as it is now in the open app. Work the threads
+with `/waterrise-work-comments <a-id>`, which makes you their coordinator:
+
+- **The app runs in the service.** With `run` in the item, `app_run` starts
+  it (in the main checkout, as its own process group), `app_logs` reads its
+  output, `app_stop` stops it, and `app_watch` blocks until something happens:
+  a new or answered thread, a restart, the app exiting, a message. The user
+  starts and stops it on the item's page too.
+- **A restart is asked in the app.** `app_restart` with a reason (and `build`
+  when the item's `build` must run first: a failed build stops nothing) shows
+  the user a dialog in the app with a countdown (`restart_countdown`); Not now
+  asks again after `restart_snooze`, and with no window of the app open it
+  restarts at once. Requests that arrive together are one restart. The item's
+  `restart_hints` say which changes need one.
+- **One agent per thread.** The coordinator changes no code: it starts a
+  background agent per waiting thread (`ui-<a-id>-<c…>`, at most
+  `max_agents`), passes on what the user writes later, and runs the item's
+  `check` command once per batch, when no agent is busy. A thread agent runs
+  `waterrise claim <a-id> <c…> --agent NAME` first, so no one else works it
+  (`--take` takes over one whose agent is gone), then `waterrise lease <a-id>
+  <c…> FILE…` before it edits, so no two threads change one file at once; a
+  lease taken by another thread is refused, naming it. A reply or a resolve
+  releases both, and a lease older than 30 minutes without a reply can be
+  taken over. `app_send` carries messages between agents. `--serial` after
+  the id keeps one agent working the threads in turn.
+- `waterrise resolve … --wontfix` says nothing was changed on purpose, with
+  why; the user confirms it like any resolve.
 
 ## 3. Writing TOML that stays valid
 
@@ -139,6 +176,9 @@ After the decisions and the scope are settled, a plan gets fixed phases of
 steps. The user approves the plan as a whole before it leaves `draft/` (when
 `plan_approval = true`).
 
+- **A plan's title is at most 30 characters:** it names the card, the tab
+  and every line in `status`. Say the rest in `summary`. `check` warns on a
+  longer one, and `check --strict` fails on it.
 - **A step is one checkable outcome**, owned by one side: `by = "agent"` or
   `by = "user"`. Split a step that both sides act on.
 - A user step says exactly what to do, where, and what to report back.
@@ -282,6 +322,14 @@ The protocol is the detail; the `[[log]]` entry stays the summary. Values in
 that print credentials. On Windows, `run` starts the command as given: a shell
 built-in needs `-- cmd /c ...` or `-- powershell -Command ...`.
 
+**The project's check findings** are on its page in the planning pages (the
+overview counts them and links there), each linking to its item. In VS Code
+its **Fix** button opens Claude Code with `/waterrise-fix-check <project>`
+(the `fix_check` prompt): the agent writes a draft plan "Fix check findings"
+with an agent step for what it can fix and a user step for what only the user
+can, waits for the user's approval in the page, then works it to the end.
+While it does, the plan and its agent stand in place of the button.
+
 ## 9. Worktrees
 
 All worktrees of a repository are **one project with one page**, rooted at the
@@ -374,8 +422,14 @@ and all its worktrees read them there.
 | `waterrise show ID` | an item as text |
 | `waterrise move ID FOLDER` | move it, after checking the folder's rules |
 | `waterrise gate ID [STEP]` | exit 0 only if approved and unchanged |
-| `waterrise resolve ID COMMENT --note TEXT` | say a comment is handled, with what changed; the user resolves the thread |
+| `waterrise resolve ID COMMENT --note TEXT [--wontfix]` | say a comment is handled, with what changed (or, with `--wontfix`, why nothing was); the user resolves the thread |
 | `waterrise reply ID COMMENT TEXT [--option LABEL ...] [--multiple]` | answer in a comment's thread or the chat; with options, a question the user answers with a click |
+| `waterrise claim ID COMMENT [--agent NAME] [--take\|--release]` | take a thread to work it, so no other agent does; a reply or a resolve releases it |
+| `waterrise lease ID COMMENT FILE... [--agent NAME] [--release]` | take the files a thread's change will touch, so no other thread's agent edits them |
+| `waterrise app add NAME --url URL [--root DIR] [--run COMMAND] [--ready URL]` | a new app item in `apps/` |
+| `waterrise app init ID --vite [--to PATH]` | write the Vite plugin into the project, or update it, and make the app's token |
+| `waterrise app token ID [--rotate]` | make the app's token for its dev server, or say where it is; never prints it |
+| `waterrise app import ID DIR` | bring in the comments of yeet's UI comments dev mode |
 | `waterrise assign ID NAME\|--none` | assign a plan to a worktree, or to none |
 | `waterrise worktree add NAME [--branch B] [--from REF] [--plan ID]` | a worktree in `worktrees/` |
 | `waterrise worktree list [--all] [--json]` | name, branch, clean or not, ahead/behind, path and plans |
@@ -432,7 +486,7 @@ page; you commit nothing there yourself.
 
 | key | type | required | meaning |
 |---|---|---|---|
-| `kind` | `"plan"` \| `"decision"` \| `"review"` \| `"note"` \| `"report"` | yes | what the file is; must match the id's letter |
+| `kind` | `"plan"` \| `"decision"` \| `"review"` \| `"note"` \| `"report"` \| `"app"` | yes | what the file is; must match the id's letter |
 | `id` | string | yes | `<letter>-<six base32>`, made by `waterrise new`; never changes |
 | `title` | string | yes | the item's name |
 | `summary` | string | yes | one or two sentences, shown on cards |
@@ -446,6 +500,7 @@ page; you commit nothing there yourself.
 
 | key | type | required | meaning |
 |---|---|---|---|
+| `title` | string | yes | the plan's name, at most 30 characters (longer is a warning) |
 | `why` | prose (Markdown) | yes | why the work is worth doing |
 | `scope` | `[scope]` |  | the `[scope]` table |
 | `acceptance` | list of string |  | what done means for the whole plan |
@@ -497,6 +552,25 @@ page; you commit nothing there yourself.
 | `about` | reference |  | the plan it reports on; without it, a report on the project |
 | `file` | string |  | a stored report's HTML document, beside this file (default: this file's name, .html) |
 | `source` | string |  | a linked report's HTML document instead, never copied: a path relative to the main checkout (absolute only in a central project); not with `file` |
+
+#### `kind = "app"`
+
+| key | type | required | meaning |
+|---|---|---|---|
+| `state` | `"draft"` \| `"finished"` | default `"finished"` | draft while it is being set up; finished when its comments can be worked |
+| `urls` | list of string | yes | where the app runs in development (`http://localhost:1420`): the pages its comment client is served to |
+| `source_root` | string | default `"."` | the folder the stamped source paths (`data-ui-src`) are relative to, from the main checkout |
+| `instructions` | prose (Markdown) |  | what an agent working these comments should know: where views live, conventions, which tests to run |
+| `pictures` | boolean | default `true` | each comment carries a picture of its element, rendered from the page |
+| `run` | string |  | the command that starts the app in development, run by the service in the main checkout as its own process group (`npm run dev`) |
+| `build` | string or list of strings |  | what must be built before a restart, while the old app keeps running: a command, or a list of commands run in order |
+| `ready` | string |  | the address that answers once the app is up (default: the first of `urls`) |
+| `restart_hints` | prose (Markdown) |  | which changes the dev server picks up by itself and which need a restart (after `build`), for the agents working its comments |
+| `restart_countdown` | integer | default `10` | seconds the user has to answer the restart dialog in the app before it restarts anyway |
+| `restart_snooze` | integer | default `120` | seconds after Not now before the restart dialog is shown again |
+| `max_agents` | integer | default `4` | how many agents work the app's threads at once (/waterrise-work-comments) |
+| `check` | string |  | the command the coordinator runs once per batch of changes, when no agent is busy (`cd app && npm test`); thread agents do not run the whole suite each |
+| `plugin` | string |  | the dev-server plugin vendored into the project (`waterrise app init --vite` writes it), from the main checkout; `check` says when the installed waterrise has a newer one |
 
 #### `[[decision]]` in a plan
 

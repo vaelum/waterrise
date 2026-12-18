@@ -114,3 +114,20 @@ def registry(monkeypatch):
     monkeypatch.setattr(windows, "_broadcast", lambda: sent.append("Environment"))
     store["broadcasts"] = sent
     return store
+
+
+@pytest.fixture
+def dead_port():
+    """A port nothing answers on and nothing can serve on while the test runs:
+    this test holds it, bound and not listening. Port 1 is no such port on
+    Windows, where anyone may bind it: a service a test started there answered
+    a later test (found in the Windows VM, p-waaxaw s8-2)."""
+    import socket
+    s = socket.socket()
+    if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):      # Windows: SO_REUSEADDR would bind over it
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+    s.bind(("127.0.0.1", 0))
+    try:
+        yield s.getsockname()[1]
+    finally:
+        s.close()

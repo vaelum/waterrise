@@ -37,12 +37,20 @@ The repository has three skills and an MCP server:
 - `skills/waterrise-work-comments`, the `/waterrise-work-comments <item>` command:
   answer, apply and resolve the comments on a plan, report, note or review as
   you write them, without starting any step; it waits for more until you tell
-  it to stop, in the chat or a comment;
+  it to stop, in the chat or a comment. On an app item (`a-…`) the agent
+  becomes the coordinator of an agent per thread ([Comments on a running
+  app](07-apps.md#agents-working-the-comments));
+- `skills/waterrise-fix-check`, the `/waterrise-fix-check <project>` command:
+  fix what `waterrise check` finds in a project, after you approve its plan
+  (the **Fix** button on a project's page starts it in VS Code);
 - `waterrise/mcp/server.py`, the `waterrise` MCP server, with the prompts
-  `work_plan` and `work_comments` (what the two commands type in) and the tools
-  `plan_status` (what is for the agent now, and what waits on you) and
+  `work_plan`, `work_comments` and `fix_check` (what the three commands type
+  in) and `work_app_thread` (one app thread's agent), and the tools
+  `plan_status` (what is for the agent now, and what waits on you),
   `wait_for_plan` (block until you act in the page; with `only = comments`,
-  until you comment).
+  until you comment), `app_look` (a comment's element in the open app) and
+  the app's runner: `app_run`, `app_watch`, `app_restart`, `app_stop`,
+  `app_logs` and `app_send`.
 
 To use them, link the skill folders from your checkout and register the
 server:
@@ -51,10 +59,11 @@ server:
 ln -s "$PWD/skills/waterrise-planning" ~/.claude/skills/waterrise-planning
 ln -s "$PWD/skills/waterrise-work-plan" ~/.claude/skills/waterrise-work-plan
 ln -s "$PWD/skills/waterrise-work-comments" ~/.claude/skills/waterrise-work-comments
+ln -s "$PWD/skills/waterrise-fix-check" ~/.claude/skills/waterrise-fix-check
 claude mcp add --scope user waterrise -- python3 "$PWD/waterrise/mcp/server.py"
 ```
 
-The two command skills run the server from their own folder's checkout, so
+The command skills run the server from their own folder's checkout, so
 link them rather than copy them. Before 2026.12, the skills were `planning`
 and `work-plan` and the server `work-plan`: remove those links and the old
 server (`claude mcp remove work-plan`), and rename `mcp__work-plan__…` in a

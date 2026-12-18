@@ -640,3 +640,25 @@ details.thread[open] > summary .thread-gist { visibility: hidden; }
 .step-run .row { margin-top: 6px; font: 14px/1.4 var(--font-ui); }
 .run-state { display: inline-flex; align-items: center; gap: 6px; color: var(--accent); }
 .run-state .working-dot { animation: working-pulse 1.4s ease-in-out infinite; }
+
+/* An app item's comments (p-waaxaw s5-3): the source line, the picture, back to the app. */
+.app-anchor { display: flex; flex-direction: column; gap: 6px; margin: 6px 0 8px; }
+.app-src { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; }
+.app-src-line { font-size: 13px; user-select: all; }
+.app-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.app-context { color: var(--muted); }
+a.open-in-app { display: inline-block; padding: 3px 10px; border: 1px solid var(--border); border-radius: 6px;
+  color: var(--accent); text-decoration: none; font-size: 13px; }
+a.open-in-app:hover { background: var(--surface-2); }
+
+/* A project's check findings on the overview (p-waaxaw s9-1). */
+.check-findings { margin-top: 8px; font-size: 13px; }
+.check-findings > summary { cursor: pointer; color: var(--muted); }
+.check-findings.has-errors > summary { color: var(--bad); }
+.check-findings ul { margin: 6px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
+.check-findings li { line-height: 1.4; overflow-wrap: anywhere; }
+.app-live { margin: 8px 0; } .app-agents { margin: 4px 0 0; padding-left: 18px; } .app-who { color: var(--warn); }
+/* On the project's page (p-waaxaw c6): a box like the problems line it replaced. */
+main > .check-findings { margin: 12px 0 20px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.check-count { display: inline-block; margin-top: 6px; color: var(--muted); }
+.check-count.has-errors { color: var(--bad); }

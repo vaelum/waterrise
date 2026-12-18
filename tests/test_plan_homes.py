@@ -373,3 +373,18 @@ def test_the_cache_stays_right_when_it_evicts(project, monkeypatch):
     assert {it.id: it.title for it in f.items if it.id} == {
         "p-aaaaaa": "On the branch", "p-bbbbbb": "Stays on main", "p-cccccc": "Only on foo"}
     assert len(folder._PARSED) <= 1
+
+
+def test_a_report_only_in_a_worktree_is_checked_from_the_main_checkout(project, capsys):
+    reports = wtf(project) / "foo" / "planning" / "reports"
+    reports.mkdir(exist_ok=True)
+    (reports / "screens.toml").write_text(
+        'kind = "report"\nid = "h-dddddd"\ntitle = "Screens"\nsummary = "Screens."\n'
+        'created = 2026-11-03\nupdated = 2026-11-03\nstate = "finished"\n', encoding="utf-8")
+    (reports / "screens.html").write_text("<!doctype html><title>Screens</title>", encoding="utf-8")
+    run(project, "assign", "h-dddddd", "foo")
+    capsys.readouterr()
+    for here in places(project):
+        run(here, "check")
+        out = capsys.readouterr()
+        assert "Traceback" not in out.out + out.err and "subpath" not in out.out + out.err

@@ -94,6 +94,25 @@ test('the extension opens waterrise\'s pages, and answers nothing itself', { ski
   await tab.panel.receive({ wr: 'start-plan', slug: 'demo', id: 'p-4k7x2m' });
   const ran = vscode.shown.filter(s => s.kind === 'command').at(-1);
   assert.deepEqual([ran.id, ran.args[1]], ['claude-vscode.editor.open', '/waterrise-work-plan p-4k7x2m']);
+  // "Fix" on the overview's findings (p-waaxaw s9-3): the same, with /waterrise-fix-check <project>.
+  assert.match(tab.panel.webview.html, /d\.wr === 'fix-check'[^\n]*api\.postMessage\(\{ wr: 'fix-check', slug: d\.slug \}\)/);
+  await tab.panel.receive({ wr: 'fix-check', slug: 'demo' });
+  const fixed = vscode.shown.filter(s => s.kind === 'command').at(-1);
+  assert.deepEqual([fixed.id, fixed.args[1]], ['claude-vscode.editor.open', '/waterrise-fix-check demo']);
+  const shownFix = vscode.shown.length;
+  await tab.panel.receive({ wr: 'fix-check', slug: 'no such/slug' });
+  assert.equal(vscode.shown.length, shownFix, 'not a slug: nothing opens');
+  await tab.panel.receive({ wr: 'fix-check', slug: 'elsewhere' });
+  assert.equal(vscode.shown.at(-1).kind, 'error', 'a project the service does not know: said so, nothing opens');
+  assert.match(vscode.shown.at(-1).msg, /no project elsewhere/);
+  // "Work comments" on an app item's page (p-waaxaw s7-6): relayed, and only an app the service knows.
+  assert.match(tab.panel.webview.html, /d\.wr === 'work-comments'[^\n]*api\.postMessage\(\{ wr: 'work-comments', slug: d\.slug, id: d\.id \}\)/);
+  const shownWork = vscode.shown.length;
+  await tab.panel.receive({ wr: 'work-comments', slug: 'demo', id: 'p-4k7x2m' });
+  assert.equal(vscode.shown.length, shownWork, 'not an app id: nothing opens');
+  await tab.panel.receive({ wr: 'work-comments', slug: 'demo', id: 'a-zzzzzz' });
+  assert.equal(vscode.shown.at(-1).kind, 'error');
+  assert.match(vscode.shown.at(-1).msg, /no app a-zzzzzz in demo/);
   // Not a plan, or no Claude Code: nothing opens; without it the prompt is copied.
   const before = vscode.shown.length;
   await tab.panel.receive({ wr: 'start-plan', slug: 'demo', id: 'not-an-id' });

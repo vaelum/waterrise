@@ -118,6 +118,10 @@ function activate(context) {
   panel.onMessage(msg => {
     if (!msg) return;
     if (msg.wr === 'start-plan') return startWorkPlan(msg.slug, msg.id);
+    // "Fix" on a project's check findings (p-waaxaw s9-3): the same, with /waterrise-fix-check.
+    if (msg.wr === 'fix-check') return startFixCheck(msg.slug);
+    // "Work comments" in an app item's page (amos, p-waaxaw c3): /waterrise-work-comments.
+    if (msg.wr === 'work-comments') return startWorkComments(msg.slug, msg.id);
     if (msg.wr === 'open') return opener.openPathInNewTab(msg.path, msg.anchor);
     // A linked report's page: its HTML file in an editor, and nothing but an existing .html file.
     if (msg.wr === 'open-file') return openLinkedFile(msg.path);
@@ -137,7 +141,21 @@ function activate(context) {
     const repo = store.repo(slug);
     const it = repo && (repo.items || []).find(i => i.id === id);
     if (!it || it.kind !== 'plan') return vscode.window.showErrorMessage(`waterrise: no plan ${id} in ${slug}`);
-    const prompt = `/waterrise-work-plan ${id}`;  // the skill's short name for the MCP prompt
+    return openClaude(`/waterrise-work-plan ${id}`);  // the skill's short name for the MCP prompt
+  }
+  async function startWorkComments(slug, id) {
+    if (typeof id !== 'string' || !/^a-[0-9a-z]{6}$/.test(id)) return;
+    const repo = store.repo(slug);
+    const it = repo && (repo.items || []).find(i => i.id === id);
+    if (!it || it.kind !== 'app') return vscode.window.showErrorMessage(`waterrise: no app ${id} in ${slug}`);
+    return openClaude(`/waterrise-work-comments ${id}`);
+  }
+  async function startFixCheck(slug) {
+    if (typeof slug !== 'string' || !/^[\w.-]{1,100}$/.test(slug)) return;
+    if (!store.repo(slug)) return vscode.window.showErrorMessage(`waterrise: no project ${slug}`);
+    return openClaude(`/waterrise-fix-check ${slug}`);
+  }
+  async function openClaude(prompt) {
     const have = await vscode.commands.getCommands(true);
     if (!have.includes(m.CLAUDE_OPEN)) {
       await vscode.env.clipboard.writeText(prompt);

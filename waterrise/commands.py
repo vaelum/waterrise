@@ -16,6 +16,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from . import ui
 from .command import Node, arg
@@ -23,6 +24,7 @@ from .context import Project as Ctx
 from .context import locate, prog, short
 from .errors import WaterriseError
 from . import answers as answers_mod
+from . import apps as apps_mod
 from . import attachments as attachments_mod
 from . import boot, central, dirs, layout
 from . import check as check_mod
@@ -31,9 +33,9 @@ from . import convert as convert_mod
 from . import folder as folder_mod
 from . import install as install_mod
 from . import worktrees as worktrees_mod
-from .state import (DONE_STEP, decision_local, decision_state, paused, plan_approval, step_approval,
+from .state import (DONE_STEP, app_comment_extra, decision_local, decision_state, paused, plan_approval, step_approval,
                     summarize)
-from .types import (CONFIG_FILE, FORMAT, ID_RE, KINDS, LOCAL_RE, NOTES_FOLDER, REPORTS_FOLDER, SCHEMA_FOLDER, STATE_FOLDERS,
+from .types import (APPS_FOLDER, CONFIG_FILE, FORMAT, ID_RE, KINDS, LOCAL_RE, NOTES_FOLDER, REPORTS_FOLDER, SCHEMA_FOLDER, STATE_FOLDERS,
                     json_schema, jsonable, new_id)
 from .proc import hidden
 
@@ -182,10 +184,10 @@ def cmd_new(ctx: Ctx, args) -> int:
     if not NAME_RE.match(args.name):
         raise WaterriseError(f"name {args.name!r}: use lowercase letters, digits and dashes",
                           hint="the name is the file's; the id is made for you")
-    folder = args.folder or {"note": NOTES_FOLDER, "report": REPORTS_FOLDER}.get(args.kind, "draft")
+    folder = args.folder or {"note": NOTES_FOLDER, "report": REPORTS_FOLDER, "app": APPS_FOLDER}.get(args.kind, "draft")
     allowed = check_mod.ALLOWED[args.kind]
     if folder not in allowed:
-        raise WaterriseError(f"a {args.kind} lives in {', '.join(allowed)}, not {folder}/")
+        raise WaterriseError(f"{'an' if args.kind == 'app' else 'a'} {args.kind} lives in {', '.join(allowed)}, not {folder}/")
     # A new item lives where it is made, in a worktree that can hold it.
     made_in = next((h.planning for h in folder_mod.worktree_homes(f.root, f.repo) if h.checkout == ctx.checkout), f.root)
     path = made_in / folder / f"{args.name}.toml"
@@ -198,6 +200,11 @@ def cmd_new(ctx: Ctx, args) -> int:
     text = (text.replace("{id}", item_id).replace("{title}", title.replace('"', '\\"'))
             .replace("{today}", _dt.date.today().isoformat())
             .replace("{schema}", _schema_ref(path, made_in)))
+    if args.kind == "app":
+        urls = getattr(args, "url", None) or ["http://localhost:5173"]
+        text = (text.replace("{urls}", ", ".join(json.dumps(u) for u in urls))
+                .replace("{root}", (getattr(args, "root", None) or ".").replace("\\", "/").replace('"', '\\"'))
+                .replace("{run}", _run_lines(args)))
     doc = path.with_suffix(".html")
     if args.kind == "report" and doc.exists():
         raise WaterriseError(f"{ctx.disp(doc)} exists")
@@ -213,6 +220,147 @@ def cmd_new(ctx: Ctx, args) -> int:
         ui.ok("and", ctx.disp(doc))
     ui.note(f"fill it in, then: {prog()} check")
     return 0
+
+
+def cmd_app_token(ctx: Ctx, args) -> int:
+    """The app's token (p-waaxaw d-transport): the dev server's plugin reads it
+    from this file and adds it to what it forwards; the page never has it."""
+    f = _typed(ctx)
+    it = _item(f, args.id)
+    if it.kind != "app":
+        raise WaterriseError(f"{it.id} is a {it.kind}; only an app has a token")
+    if ctx.would(f"{'rotate' if args.rotate else 'make'} the token of {it.id}"):
+        return 0
+    _, made = apps_mod.make_token(it.id, ctx.root, rotate=args.rotate)
+    where = apps_mod.token_path(it.id)
+    ui.ok(it.id, ("a new token in " if made else "its token is in ") + str(where))
+    if made and args.rotate:
+        ui.note("restart the app's dev server: it reads the token when it starts")
+    return 0
+
+
+def cmd_app_import(ctx: Ctx, args) -> int:
+    f = _typed(ctx)
+    it = _item(f, args.id)
+    if it.kind != "app":
+        raise WaterriseError(f"{it.id} is a {it.kind}; comments are imported into an app item")
+    where = Path(args.dir).expanduser()
+    if not where.is_dir():
+        raise WaterriseError(f"{args.dir}: no such folder")
+    olds, bad = apps_mod.read_yeet(where)
+    if not olds:
+        raise WaterriseError(f"no c-….json comments in {args.dir}" + (f" ({len(bad)} unreadable)" if bad else ""))
+    if ctx.would(f"import {len(olds)} comments from {args.dir} into {it.id}"):
+        return 0
+    added: list = []
+    answers_mod.update(f.answers_path(it.id), it.id, lambda d: added.extend(apps_mod.import_into(d, olds)))
+    ui.ok(it.id, f"{len(added)} imported, {len(olds) - len(added)} already there")
+    for name in bad:
+        ui.warn(f"{name}: not a comment of yeet's, left out")
+    return 0
+
+
+def _run_lines(args) -> str:
+    """An app's run and ready, from `app add --run --ready` (p-waaxaw s6-1)."""
+    out = []
+    if getattr(args, "run", None):
+        out.append("# Started by the service in the main checkout; restarted with your consent in the app.")
+        out.append(f"run = {json.dumps(args.run)}")
+    if getattr(args, "ready", None):
+        out.append(f"ready = {json.dumps(args.ready)}")
+    return "".join(x + "\n" for x in out)
+
+
+VITE_CONFIGS = ("vite.config.ts", "vite.config.mts", "vite.config.js", "vite.config.mjs")
+
+
+def _vite_home(ctx: Ctx, it) -> Path | None:
+    """The folder of the app's vite.config: its source_root's, the one above
+    it, or the checkout's."""
+    root, _ = check_mod.app_source_root(it)
+    for d in [x for x in (root, root.parent if root else None, ctx.root) if x is not None]:
+        if d.is_relative_to(ctx.root) and any((d / n).is_file() for n in VITE_CONFIGS):
+            return d
+    return None
+
+
+def _set_key(text: str, key: str, value: str, after: str) -> str:
+    """`key = "value"` in an item's TOML: replaced, or put after `after`'s line."""
+    line = f"{key} = {json.dumps(value)}"
+    pat = re.compile(rf"^{key}\s*=.*$", re.M)
+    if pat.search(text):
+        return pat.sub(lambda _: line, text, count=1)
+    anchor = re.compile(rf"^{after}\s*=.*$", re.M).search(text)
+    if anchor is None:
+        return text.rstrip("\n") + "\n" + line + "\n"
+    return text[:anchor.end()] + "\n" + line + text[anchor.end():]
+
+
+def cmd_app_init(ctx: Ctx, args) -> int:
+    """The dev-server plugin, vendored into the project (d-plugin), and the
+    app's token; updates the file when it is already there."""
+    f = _typed(ctx)
+    it = _item(f, args.id)
+    if it.kind != "app":
+        raise WaterriseError(f"{it.id} is a {it.kind}; only an app has a dev-server plugin")
+    name = apps_mod.PLUGINS["vite"]
+    if args.to:
+        dest = Path(args.to).expanduser()
+        dest = (dest if dest.is_absolute() else Path.cwd() / dest).resolve()
+        if dest.is_dir() or dest.suffix not in (".mjs", ".js"):
+            dest = dest / name
+    elif isinstance(it.data.get("plugin"), str):
+        dest = (ctx.root / it.data["plugin"]).resolve()
+    else:
+        home = _vite_home(ctx, it)
+        if home is None:
+            raise WaterriseError(f"no {VITE_CONFIGS[0]} (or .js, .mjs, .mts) found by {it.id}'s source_root",
+                                 hint="say where with --to DIR")
+        dest = home / name
+    if not dest.is_relative_to(ctx.root):
+        raise WaterriseError(f"{dest}: the plugin goes inside the main checkout, {ctx.root}")
+    rel = dest.relative_to(ctx.root).as_posix()
+    text = apps_mod.plugin_text("vite")
+    before = dest.read_text(encoding="utf-8") if dest.is_file() else None
+    if ctx.would(f"write {rel}, set plugin in {it.rel} and make {it.id}'s token"):
+        return 0
+    if before != text:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(text, encoding="utf-8", newline="\n")
+        ui.ok("wrote" if before is None else "updated", rel)
+    else:
+        ui.ok("current", rel)
+    if it.data.get("plugin") != rel:
+        src = it.path.read_text(encoding="utf-8")
+        it.path.write_text(_set_key(src, "plugin", rel, "source_root"), encoding="utf-8", newline="\n")
+        ui.ok(it.id, f"plugin = {rel!r}")
+    _, made = apps_mod.make_token(it.id, ctx.root)
+    if made:
+        ui.ok(it.id, f"a token in {apps_mod.token_path(it.id)}")
+    if before is None:
+        imp = "./" + name if dest.parent == (_vite_home(ctx, it) or dest.parent) else rel
+        ui.note("in vite.config, then start the dev server with WATERRISE_COMMENTS=1:\n"
+                f'  import {{ waterriseComments }} from "{imp}";\n'
+                f'  const comments = waterriseComments({{ item: "{it.id}" }});\n'
+                "  plugins: [react({ babel: comments.babel }), ...comments.plugins]")
+    return 0
+
+
+def cmd_app_add(ctx: Ctx, args) -> int:
+    for u in args.url:
+        parts = urlsplit(u)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise WaterriseError(f"--url {u!r}: give an http(s) address, e.g. http://localhost:1420")
+    if args.ready:
+        parts = urlsplit(args.ready)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise WaterriseError(f"--ready {args.ready!r}: give an http(s) address, e.g. http://localhost:1420")
+    if args.run is not None and not args.run.strip():
+        raise WaterriseError("--run is empty")
+    if args.root and (Path(args.root).is_absolute() or ".." in Path(args.root).parts):
+        raise WaterriseError(f"--root {args.root!r}: a folder inside the main checkout, relative to it")
+    args.kind, args.folder = "app", None
+    return cmd_new(ctx, args)
 
 
 # --------------------------------------------------------------------------- #
@@ -363,9 +511,47 @@ def cmd_status(ctx: Ctx, args) -> int:
     return 0
 
 
+def _thread_id(ans: dict, given: str) -> str:
+    """A comment's id from what was given: its own (c3), or the id it had
+    before it was imported (yeet's c-…, p-waaxaw s1-3)."""
+    for c in ans.get("comments", []):
+        if c.get("id") == given:
+            return given
+    for c in ans.get("comments", []):
+        if c.get("legacy") and c.get("legacy") == given:
+            return str(c.get("id"))
+    return given
+
+
+def _show_thread(it: folder_mod.Item, c: dict) -> list[str]:
+    """One thread, every message, for `show ID COMMENT`."""
+    extra = app_comment_extra(it.id, c) if it.kind == "app" else ""
+    out = [f"comment {c.get('id')}" + (f" (was {c['legacy']})" if c.get("legacy") else "")
+           + f" · {_thread_state(c)} · on {answers_mod.comment_target(c) or 'the item'}{extra}"]
+    for m in answers_mod.messages(c):
+        done = " (won't fix)" if m.get("proposed") == "wontfix" else " (done)" if m.get("done") else ""
+        out += ["", f"{m.get('by', 'agent')}{done}, {m.get('at')}:", str(m.get("text") or "")
+                + answers_mod.ask_line(m) + attachments_mod.line(it.id, m)]
+    if c.get("resolved"):
+        r = c["resolved"]
+        out += ["", f"resolved by {r.get('by')} at {r.get('at')}"]
+    return out
+
+
 def cmd_show(ctx: Ctx, args) -> int:
     f = _typed(ctx)
     it = _item(f, args.id)
+    if getattr(args, "comment", None):
+        ans = f.answers(it.id)
+        cid = _thread_id(ans, args.comment)
+        c = next((c for c in ans.get("comments", []) if c.get("id") == cid), None)
+        if c is None:
+            raise WaterriseError(f"{it.id} has no comment {args.comment}", hint=f"{prog()} show {it.id}")
+        if args.json:
+            _print_json(c)
+        else:
+            ui.plain("\n".join(_show_thread(it, c)))
+        return 0
     if args.json:
         _print_json({"file": it.rel, "folder": it.folder, "data": it.data, "answers": f.answers(it.id),
                      "worktree": worktrees_mod.where(ctx.root, f.assignment(it.id)),
@@ -424,13 +610,24 @@ def cmd_show(ctx: Ctx, args) -> int:
     for fnd in it.findings():
         out.append(f"  {fnd.get('id')} [{fnd.get('severity')}, {fnd.get('state', 'open')}] {fnd.get('title')}")
     for c in ans.get("comments", []):
+        extra = app_comment_extra(it.id, c) if it.kind == "app" else ""
         out.append(f"  comment {c.get('id')} ({_thread_state(c)}) on {answers_mod.comment_target(c) or 'the item'}: "
-                   f"{c.get('text')}{attachments_mod.line(it.id, c)}")
+                   f"{c.get('text')}{attachments_mod.line(it.id, c)}{extra}")
         for r in (c.get("replies") or [])[-3:]:
-            out.append(f"      {r.get('by', 'agent')}{' (done)' if r.get('done') else ''}: {r.get('text')}"
+            done = " (won't fix)" if r.get("proposed") == "wontfix" else " (done)" if r.get("done") else ""
+            out.append(f"      {r.get('by', 'agent')}{done}: {r.get('text')}"
                        f"{answers_mod.ask_line(r)}{attachments_mod.line(it.id, r)}")
     ui.plain("\n".join(out))
     return 0
+
+
+def _picture(it: folder_mod.Item, c: dict) -> str | None:
+    """Where an app comment's picture is on this machine, if it has one."""
+    a = c.get("anchor") if isinstance(c.get("anchor"), dict) else {}
+    if it.kind != "app" or not a.get("picture"):
+        return None
+    where = attachments_mod.path(it.id, a["picture"])
+    return str(where) if where is not None else None
 
 
 def _thread_state(c: dict) -> str:
@@ -515,7 +712,9 @@ def cmd_list(ctx: Ctx, args) -> int:
                                         "files": attachments_mod.listed(it.id, c),
                                         "linked_file": linked_file,
                                         "replies": c.get("replies") or [], "waits_on": answers_mod.waits_on(c),
-                                        "state": _thread_state(c), "resolved": c.get("resolved")})
+                                        "state": _thread_state(c), "resolved": c.get("resolved"),
+                                        "claimed": c.get("claimed"),
+                                        "picture": _picture(it, c)})
             elif args.what == "findings":
                 for fnd in it.findings():
                     if fnd.get("state", "open") != "open" and not args.all:
@@ -631,6 +830,7 @@ def cmd_resolve(ctx: Ctx, args) -> int:
     f = _typed(ctx)
     it = _item(f, args.id)
     ans = f.answers(it.id)
+    args.comment = _thread_id(ans, args.comment)
     if not any(c.get("id") == args.comment for c in ans.get("comments", [])):
         raise WaterriseError(f"{it.id} has no comment {args.comment}", hint=f"{prog()} status {it.id}")
     note = (args.note or "").strip()
@@ -639,12 +839,106 @@ def cmd_resolve(ctx: Ctx, args) -> int:
     if ctx.would(f"mark comment {args.comment} of {it.id} as handled"):
         return 0
 
+    msg = {"by": "agent", "text": note, "at": answers_mod.now(), "done": True}
+    if getattr(args, "wontfix", False):
+        # Changed nothing on purpose (p-waaxaw d-status): the user sees it as
+        # "won't fix" and confirms it by resolving the thread.
+        msg["proposed"] = "wontfix"
+
     def change(d: dict) -> None:
         for c in d.get("comments", []):
             if c.get("id") == args.comment:
-                c.setdefault("replies", []).append({"by": "agent", "text": note, "at": answers_mod.now(), "done": True})
+                c.setdefault("replies", []).append(msg)
+                answers_mod.release(c)
+                answers_mod.release_leases(d, args.comment)
     answers_mod.update(f.answers_path(it.id), it.id, change)
-    ui.ok(f"{it.id} {args.comment}", "handled; the user resolves it in the page")
+    ui.ok(f"{it.id} {args.comment}", ("won't fix, proposed" if msg.get("proposed") else "handled")
+          + "; the user resolves it in the page")
+    return 0
+
+
+def cmd_claim(ctx: Ctx, args) -> int:
+    """Take a thread to work it, so no other agent does (p-waaxaw d-status).
+    Refused while another agent holds it, unless --take; `reply` and `resolve`
+    release it, as --release does."""
+    f = _typed(ctx)
+    it = _item(f, args.id)
+    ans = f.answers(it.id)
+    args.comment = _thread_id(ans, args.comment)
+    if not any(c.get("id") == args.comment for c in ans.get("comments", [])):
+        raise WaterriseError(f"{it.id} has no comment {args.comment}", hint=f"{prog()} status {it.id}")
+    who = (args.agent or "").strip() or answers_mod.claimer()
+    if ctx.would(f"{'release' if args.release else 'claim'} comment {args.comment} of {it.id}"):
+        return 0
+    taken: dict = {}
+
+    def change(d: dict) -> None:
+        for c in d.get("comments", []):
+            if c.get("id") != args.comment:
+                continue
+            if args.release:
+                held = c.get("claimed") or {}
+                if held and held.get("by") != who and not args.take:
+                    raise answers_mod.Claimed(f"{args.comment} is claimed by {held.get('by')}, not {who}")
+                answers_mod.release(c)
+                answers_mod.release_leases(d, args.comment)
+            else:
+                taken["from"] = answers_mod.claim(c, who, take=args.take)
+    try:
+        answers_mod.update(f.answers_path(it.id), it.id, change)
+    except answers_mod.Claimed as e:
+        raise WaterriseError(str(e), hint="work another thread, or --take it over if that agent is gone") from None
+    except ValueError as e:
+        raise WaterriseError(str(e)) from None
+    if args.release:
+        ui.ok(f"{it.id} {args.comment}", "released")
+    else:
+        prev = taken.get("from")
+        ui.ok(f"{it.id} {args.comment}", f"claimed by {who}" + (f", taken over from {prev.get('by')}" if prev else ""))
+    return 0
+
+
+def cmd_lease(ctx: Ctx, args) -> int:
+    """Lease files for a thread before changing them (p-waaxaw d-parallel):
+    the agents of an app's threads share one checkout. Refused while another
+    thread holds one; reply and resolve release them, as --release does."""
+    f = _typed(ctx)
+    it = _item(f, args.id)
+    ans = f.answers(it.id)
+    args.comment = _thread_id(ans, args.comment)
+    if not any(c.get("id") == args.comment for c in ans.get("comments", [])):
+        raise WaterriseError(f"{it.id} has no comment {args.comment}", hint=f"{prog()} status {it.id}")
+    paths = []
+    for raw in args.files:
+        p = Path(raw).expanduser()
+        p = Path(os.path.normpath(p if p.is_absolute() else Path.cwd() / p))
+        if not p.is_relative_to(ctx.root):
+            raise WaterriseError(f"{raw}: not a file in the main checkout, {ctx.root}")
+        paths.append(p.relative_to(ctx.root).as_posix())
+    if not paths and not args.release:
+        raise WaterriseError("name the files to lease", hint=f"{prog()} lease {it.id} {args.comment} src/App.tsx")
+    who = (args.agent or "").strip() or answers_mod.claimer()
+    if ctx.would(f"{'release' if args.release else 'lease'} {', '.join(paths) or 'every lease'} for {args.comment}"):
+        return 0
+    got: dict = {}
+
+    def change(d: dict) -> None:
+        if args.release:
+            got["gone"] = answers_mod.release_leases(d, args.comment, paths or None)
+        else:
+            got["taken"] = answers_mod.lease(d, args.comment, who, paths)
+            got["all"] = answers_mod.leases_of(d, args.comment)
+    try:
+        answers_mod.update(f.answers_path(it.id), it.id, change)
+    except answers_mod.Leased as e:
+        raise WaterriseError(str(e), hint="wait for that thread, or tell the coordinator, which queues this "
+                                          "thread behind it") from None
+    if args.release:
+        ui.ok(f"{it.id} {args.comment}", "released " + (", ".join(got["gone"]) or "nothing: it held no lease"))
+        return 0
+    for old in got["taken"]:
+        ui.note(f"{old['path']}: taken over from {old.get('thread')} ({old.get('by')}), whose lease had lapsed")
+    ui.ok(f"{it.id} {args.comment}", f"{who} holds " + ", ".join(got["all"]))
     return 0
 
 
@@ -654,6 +948,7 @@ def cmd_reply(ctx: Ctx, args) -> int:
     f = _typed(ctx)
     it = _item(f, args.id)
     ans = f.answers(it.id)
+    args.comment = _thread_id(ans, args.comment)
     if not any(c.get("id") == args.comment for c in ans.get("comments", [])):
         raise WaterriseError(f"{it.id} has no comment {args.comment}", hint=f"{prog()} status {it.id}")
     text = " ".join(args.text).strip() if isinstance(args.text, list) else str(args.text or "").strip()
@@ -681,6 +976,8 @@ def cmd_reply(ctx: Ctx, args) -> int:
         for c in d.get("comments", []):
             if c.get("id") == args.comment:
                 c.setdefault("replies", []).append(msg)
+                answers_mod.release(c)
+                answers_mod.release_leases(d, args.comment)
     answers_mod.update(f.answers_path(it.id), it.id, change)
     ui.ok(f"{it.id} {args.comment}", "asked; the user picks in the page" if options else "answered")
     return 0
@@ -1330,12 +1627,42 @@ def nodes() -> list[Node]:
         Node("init", "make planning/ a typed planning folder (planning.toml, the folders, the schema)",
              func=cmd_init),
         Node("new", "a new item with a fresh id, from its kind's template",
-             args=[arg("kind", choices=KINDS, help="plan, decision, review, note or report"),
+             args=[arg("kind", choices=KINDS, help="plan, decision, review, note, report or app"),
                    arg("name", help="the file's name: lowercase words with dashes"),
                    arg("--title", help="the item's title (default: from the name)"),
-                   arg("--folder", choices=(*STATE_FOLDERS, NOTES_FOLDER, REPORTS_FOLDER),
-                       help="where (default: draft/; notes/ for a note, reports/ for a report)")],
+                   arg("--folder", choices=(*STATE_FOLDERS, NOTES_FOLDER, REPORTS_FOLDER, APPS_FOLDER),
+                       help="where (default: draft/; notes/ for a note, reports/ for a report, apps/ for an app)")],
              func=cmd_new),
+        Node("app", "running web apps whose elements are commented on: add one",
+             children=[
+                 Node("token", "make the app's token for its dev server, or say where it is; never prints it",
+                      args=[arg("id", help="the app item"),
+                            arg("--rotate", action="store_true", help="replace it; restart the dev server after")],
+                      func=cmd_app_token),
+                 Node("init", "write the dev server's plugin into the project, or update it; and the token",
+                      args=[arg("id", help="the app item"),
+                            arg("--vite", action="store_true", required=True,
+                                help="Vite (with @vitejs/plugin-react): the only kind so far"),
+                            arg("--to", metavar="PATH",
+                                help="the file or folder (default: the item's plugin, else beside vite.config)")],
+                      func=cmd_app_init),
+                 Node("import", "bring in the comments of yeet's UI comments dev mode (tmp/ui-comments/)",
+                      args=[arg("id", help="the app item"), arg("dir", help="the folder of c-….json files")],
+                      func=cmd_app_import),
+                 Node("add", "a new app item in apps/, with where it runs",
+                      args=[arg("name", help="the file's name: lowercase words with dashes"),
+                            arg("--url", action="append", required=True, metavar="URL",
+                                help="where it runs in development, e.g. http://localhost:1420 (repeat for more)"),
+                            arg("--root", metavar="DIR",
+                                help="the folder stamped source paths are relative to, from the main checkout "
+                                     "(default: the checkout)"),
+                            arg("--run", metavar="COMMAND",
+                                help="the command that starts it in development, run in the main checkout"),
+                            arg("--ready", metavar="URL",
+                                help="the address that answers once it is up (default: the first --url)"),
+                            arg("--title", help="the item's title (default: from the name)")],
+                      func=cmd_app_add),
+             ]),
         Node("check", "validate the whole planning folder (exit 1 on an error)",
              args=[arg("--strict", action="store_true", help="count warnings as errors"),
                    arg("--all", dest="verbose_info", action="store_true",
@@ -1353,7 +1680,9 @@ def nodes() -> list[Node]:
                    arg("--worktree", metavar="NAME", help="only what is assigned to this worktree"),
                    json_flag],
              func=cmd_list),
-        Node("show", "an item as text", args=[arg("id"), json_flag], func=cmd_show),
+        Node("show", "an item as text, or one of its comment threads",
+             args=[arg("id"), arg("comment", nargs="?", help="one thread: c3, or the id it was imported with"),
+                   json_flag], func=cmd_show),
         Node("move", "move an item to another folder, after checking that folder's rules",
              args=[arg("id"), arg("folder", choices=(*STATE_FOLDERS, NOTES_FOLDER))], func=cmd_move),
         Node("gate", "exit 0 only if the step (or the plan) is approved and unchanged since",
@@ -1367,8 +1696,23 @@ def nodes() -> list[Node]:
              func=cmd_reply),
         Node("resolve", "say a comment is handled, with what was done; the user resolves the thread",
              args=[arg("id"), arg("comment", help="c1, c2, …"),
-                   arg("--note", required=True, help="what was done about it")],
+                   arg("--note", required=True, help="what was done about it"),
+                   arg("--wontfix", action="store_true",
+                       help="nothing was changed on purpose; the note says why, and the user confirms it")],
              func=cmd_resolve),
+        Node("claim", "take a comment's thread to work it, so no other agent does; reply and resolve release it",
+             args=[arg("id"), arg("comment", help="c1, c2, …"),
+                   arg("--agent", metavar="NAME", help="who claims (default: this agent session)"),
+                   arg("--take", action="store_true", help="take it over from another agent that is gone"),
+                   arg("--release", action="store_true", help="give it back without replying")],
+             func=cmd_claim),
+        Node("lease", "take the files a thread's change will touch, so no other thread's agent edits them; "
+                      "reply and resolve release them",
+             args=[arg("id"), arg("comment", help="c1, c2, …"),
+                   arg("files", nargs="*", metavar="FILE", help="the files, from here or the main checkout's top"),
+                   arg("--agent", metavar="NAME", help="who holds them (default: this agent session)"),
+                   arg("--release", action="store_true", help="give them back (all of the thread's, or the FILEs)")],
+             func=cmd_lease),
         Node("note", "add a dated note to an agent step's protocol",
              args=[arg("id"), arg("step"),
                    arg("text", nargs="*", help="the note; none or - reads it from stdin")],

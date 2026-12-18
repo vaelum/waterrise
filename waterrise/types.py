@@ -22,14 +22,16 @@ from typing import Any
 
 FORMAT = 1
 
-KINDS = ("plan", "decision", "review", "note", "report")
+KINDS = ("plan", "decision", "review", "note", "report", "app")
 # A report is `h` (an HTML document): `r` was a review's long before reports.
-LETTER = {"plan": "p", "decision": "d", "review": "r", "note": "n", "report": "h"}
+# An app is a running web app whose elements are commented on (p-waaxaw).
+LETTER = {"plan": "p", "decision": "d", "review": "r", "note": "n", "report": "h", "app": "a"}
 KIND_OF_LETTER = {v: k for k, v in LETTER.items()}
 
 STATE_FOLDERS = ("draft", "todo", "in-progress", "done")
 NOTES_FOLDER = "notes"
 REPORTS_FOLDER = "reports"
+APPS_FOLDER = "apps"
 ANSWERS_FOLDER = "answers"
 WORKTREES_FOLDER = "worktrees"     # at the top of the main checkout (worktrees.py)
 ASSIGNMENTS_FILE = "assignments.json"  # which worktree each plan belongs to (answers.py)
@@ -40,7 +42,7 @@ CONFIG_FILE = "planning.toml"
 # Crockford's base32 in lowercase: no i, l, o or u, so an id read aloud or
 # typed from a screenshot cannot be mistaken for another.
 ID_ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz"
-ID_RE = re.compile(r"^([pdrnh])-([0-9a-hjkmnp-tv-z]{6})$")
+ID_RE = re.compile(r"^([pdrnha])-([0-9a-hjkmnp-tv-z]{6})$")
 LOCAL_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
 OWNERS = ("agent", "user")
@@ -53,6 +55,9 @@ DOC_STATES = ("draft", "finished")
 # Fields of a step that change as work happens. An approval covers the rest,
 # so ticking a step never makes its approval stale, and rewording it always does.
 STEP_MUTABLE = ("state", "commit", "reason")
+
+# A plan's title fits a card and a tab (amos, p-waaxaw c1); longer is a warning.
+TITLE_MAX = 30
 
 
 def new_id(kind: str, taken: set[str] | frozenset[str] = frozenset()) -> str:
@@ -210,6 +215,7 @@ COMMON = {
 KIND_SPECS: dict[str, Spec] = {
     "plan": Spec("plan", {
         **COMMON,
+        "title": F(STR, f"the plan's name, at most {TITLE_MAX} characters (longer is a warning)", True),
         "why": F(PROSE, "why the work is worth doing", True),
         "scope": F(table(SCOPE), "the `[scope]` table"),
         "acceptance": F(list_of(STR), "what done means for the whole plan"),
@@ -244,6 +250,36 @@ KIND_SPECS: dict[str, Spec] = {
         "file": F(STR, "a stored report's HTML document, beside this file (default: this file's name, .html)"),
         "source": F(STR, "a linked report's HTML document instead, never copied: a path relative to the main "
                          "checkout (absolute only in a central project); not with `file`"),
+    }),
+    "app": Spec("app", {
+        **COMMON,
+        "state": F(enum(*DOC_STATES), "draft while it is being set up; finished when its comments can be worked",
+                   default="finished"),
+        "urls": F(list_of(STR), "where the app runs in development (`http://localhost:1420`): the pages its "
+                                "comment client is served to", True),
+        "source_root": F(STR, "the folder the stamped source paths (`data-ui-src`) are relative to, from the "
+                              "main checkout", default="."),
+        "instructions": F(PROSE, "what an agent working these comments should know: where views live, "
+                                 "conventions, which tests to run"),
+        "pictures": F(BOOL, "each comment carries a picture of its element, rendered from the page",
+                      default=True),
+        "run": F(STR, "the command that starts the app in development, run by the service in the main checkout "
+                      "as its own process group (`npm run dev`)"),
+        "build": F(STRS, "what must be built before a restart, while the old app keeps running: a command, or a "
+                         "list of commands run in order"),
+        "ready": F(STR, "the address that answers once the app is up (default: the first of `urls`)"),
+        "restart_hints": F(PROSE, "which changes the dev server picks up by itself and which need a restart "
+                                  "(after `build`), for the agents working its comments"),
+        "restart_countdown": F(T("int"), "seconds the user has to answer the restart dialog in the app before "
+                                         "it restarts anyway", default=10),
+        "restart_snooze": F(T("int"), "seconds after Not now before the restart dialog is shown again",
+                            default=120),
+        "max_agents": F(T("int"), "how many agents work the app's threads at once (/waterrise-work-comments)",
+                        default=4),
+        "check": F(STR, "the command the coordinator runs once per batch of changes, when no agent is busy "
+                        "(`cd app && npm test`); thread agents do not run the whole suite each"),
+        "plugin": F(STR, "the dev-server plugin vendored into the project (`waterrise app init --vite` writes "
+                         "it), from the main checkout; `check` says when the installed waterrise has a newer one"),
     }),
 }
 

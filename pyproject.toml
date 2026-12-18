@@ -34,3 +34,6 @@ testpaths = ["tests"]
 # not under src/, so that `python -m waterrise install` works in a fresh
 # checkout before anything is installed.
 pythonpath = ["."]
+# A test still running after 5 minutes has every thread's traceback printed
+# (and goes on): a hang in the Windows VM shows where it is.
+faulthandler_timeout = 300

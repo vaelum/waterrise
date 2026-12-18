@@ -149,13 +149,21 @@
   // While an agent works the plan, its place shows that instead, in VS Code and
   // the browser alike, and nothing offers to start the plan again (amos,
   // 2026-12-05, p-ztka5f c1).
+  // On an app item's page the same button is "Work comments" (amos, p-waaxaw
+  // c3): /waterrise-work-comments <id>, the coordinator that runs the app and
+  // hands each thread to an agent.
   function setWorkPlan(slug, v) {
-    const working = v && v.kind === 'plan' && v.working;
+    const kind = v && (v.kind === 'plan' || v.kind === 'app') ? v.kind : null;
+    const working = kind && v.working;
     workState.replaceChildren(...(working ? [workingChip(v.working, true)] : []));
     workState.hidden = !working;
-    workBtn.hidden = !!working || !(IN_VSCODE && v && v.kind === 'plan' && v.folder !== 'done');
+    workBtn.hidden = !!working || !(IN_VSCODE && kind && (kind === 'app' || v.folder !== 'done'));
+    workBtn.textContent = kind === 'app' ? '▶ Work comments' : '▶ Start work plan';
+    workBtn.title = kind === 'app'
+      ? 'A new Claude Code tab with /waterrise-work-comments for this app; press Enter there to start'
+      : 'A new Claude Code tab with /waterrise-work-plan for this plan; press Enter there to start';
     workBtn.onclick = workBtn.hidden ? null : () => {
-      window.parent.postMessage({ wr: 'start-plan', slug, id: v.id }, '*');
+      window.parent.postMessage(kind === 'app' ? { wr: 'work-comments', slug, id: v.id } : { wr: 'start-plan', slug, id: v.id }, '*');
       toast('Opening Claude Code: press Enter there to start');
     };
   }
@@ -375,6 +383,52 @@
 
   // ---- index --------------------------------------------------------------- //
 
+  const openChecks = new Set();      // the overview's open findings, across redraws
+
+  function findingsCount(c) {
+    return [c.errors ? `${c.errors} error${c.errors === 1 ? '' : 's'}` : null,
+            c.warnings ? `${c.warnings} warning${c.warnings === 1 ? '' : 's'}` : null].filter(Boolean).join(' · ');
+  }
+  // The project's check findings (p-waaxaw s9-1, amos's comment c2): closed,
+  // counted; open, errors first, each linking to the item it is about. On the
+  // project's page (amos, p-waaxaw c6), not the overview.
+  function checkFindings(r) {
+    const c = r.check || {};
+    if (!c.errors && !c.warnings) return null;
+    const count = 'planning check: ' + findingsCount(c);
+    const rows = (c.findings || []).map(x => h('li', { class: 'finding ' + x.level },
+      badge(x.level === 'error' ? 'error' : 'warning', x.level === 'error' ? 'gate' : 'warn'), ' ',
+      x.item ? h('a', { href: `/r/${r.slug}/i/${x.item}` }, x.item) : null, x.item ? ' ' : null,
+      h('span', { class: 'mono small muted' }, (x.file || '') + (x.line ? ':' + x.line : '')), ' ',
+      h('span', {}, x.message)));
+    if (c.more) rows.push(h('li', { class: 'muted small' }, `and ${c.more} more: waterrise check in the project`));
+    // A redraw (every 30 s, and on each change) keeps it open or closed.
+    const det = h('details', { id: 'check', class: 'check-findings' + (c.errors ? ' has-errors' : ''), open: openChecks.has(r.slug) || location.hash === '#check' },
+      h('summary', {}, count), h('ul', {}, rows), fixCheck(r));
+    det.addEventListener('toggle', () => { if (det.open) openChecks.add(r.slug); else openChecks.delete(r.slug); });
+    return det;
+  }
+
+  // "Fix" (p-waaxaw s9-3, d-fix-launch: as Start work plan): in VS Code, asks
+  // the extension for a Claude Code tab with /waterrise-fix-check <project>
+  // typed in. While a fix_check session works the project's "Fix check
+  // findings" plan, that plan and its agent stand in its place, everywhere.
+  function fixCheck(r) {
+    const fixing = (r.items || []).find(it => it.kind === 'plan' && it.folder !== 'done' && it.working
+      && it.title === 'Fix check findings');
+    if (fixing) {
+      return h('div', { class: 'fix-check', 'data-fixing': fixing.id }, workingChip(fixing.working), ' ',
+        h('a', { href: `/r/${r.slug}/i/${fixing.id}` }, fixing.title));
+    }
+    if (!IN_VSCODE) return null;
+    return h('div', { class: 'fix-check' }, h('button', { class: 'primary small', 'data-fix': r.slug,
+      title: 'Open Claude Code with /waterrise-fix-check: it plans the fixes for you to approve, then makes them',
+      onclick: () => {
+        window.parent.postMessage({ wr: 'fix-check', slug: r.slug }, '*');
+        toast('Opening Claude Code: press Enter there to start');
+      } }, 'Fix'));
+  }
+
   async function viewIndex() {
     setCrumbs([]);
     setTitle('waterrise');
@@ -437,6 +491,14 @@
       for (const x of list || []) counts.set(x.what, (counts.get(x.what) || 0) + 1);
       return [...counts].map(([what, c]) => { const nm = names[what] || [what, what]; return `${c} ${c === 1 ? nm[0] : nm[1]}`; });
     }
+    // The project's check findings, counted, linking to its page, where they
+    // are listed with Fix (amos, p-waaxaw c6).
+    function checkCount(r) {
+      const c = r.check || {};
+      if (!c.errors && !c.warnings) return null;
+      return h('a', { class: 'check-count small' + (c.errors ? ' has-errors' : ''), href: `/r/${r.slug}/#check` }, findingsCount(c));
+    }
+
     function repoLine(r) {
       const counts = {};
       for (const it of r.items || []) counts[it.folder] = (counts[it.folder] || 0) + 1;
@@ -455,7 +517,7 @@
         if (r.worktree_count) parts.push(`${r.worktree_count} worktree${r.worktree_count > 1 ? 's' : ''}`);
         if (parts.length) meta.append(h('div', { class: 'counts' }, parts.join(' · ')));
       }
-      return h('div', {}, line, meta);
+      return h('div', {}, line, meta, checkCount(r));
     }
     await load();
     watch(load, 'index');
@@ -555,14 +617,13 @@
       if (!r.typed) {
         out.push(h('div', { class: 'problems warn' }, 'Not a typed planning folder: ',
           h('code', {}, 'waterrise init'), ' makes one. Markdown plans are shown read-only.'));
-      } else if (r.errors || r.warnings) {
-        out.push(h('div', { class: 'problems' + (r.errors ? '' : ' warn') },
-          `planning check: ${r.errors} error${r.errors === 1 ? '' : 's'}, ${r.warnings} warning${r.warnings === 1 ? '' : 's'}. `,
-          h('code', {}, 'waterrise check'), ' says which.'));
+      } else {
+        const found = checkFindings(r);
+        if (found) out.push(found);
       }
       const all = r.items || [];
       byId = new Map(all.filter(i => i.id).map(i => [i.id, i]));
-      if (all.some(i => i.folder !== 'notes' && i.folder !== 'reports')) {
+      if (all.some(i => i.folder !== 'notes' && i.folder !== 'reports' && i.folder !== 'apps')) {
         const trees = r.worktrees || [];
         const assigned = all.filter(i => i.worktree);
         const gone = [...new Set(assigned.filter(i => i.worktree.gone).map(i => i.worktree.name))];
@@ -613,6 +674,12 @@
           grid.append(card);
         }
         out.push(grid);
+      }
+      // Running apps whose elements are commented on (p-waaxaw).
+      const apps = all.filter(i => i.folder === 'apps');
+      if (apps.length) {
+        out.push(h('h2', {}, 'apps/'));
+        out.push(h('div', { class: 'grid' }, apps.map(it => itemCard(slug, it, false))));
       }
       const legacy = (r.legacy || []).concat(r.forms || []);
       if (legacy.length) {
@@ -1042,7 +1109,8 @@
     function render() {
       const v = view, d = v.data, ans = v.answers || {};
       setTitle('waterrise - ' + v.repo.name + ' · ' + d.title);
-      const state = v.kind === 'note' || v.kind === 'report' ? d.state || 'finished' : v.folder;
+      const state = v.kind === 'app' ? appRunWord(v.app_live)[0]
+        : v.kind === 'note' || v.kind === 'report' ? d.state || 'finished' : v.folder;
       setCrumbs([{ text: v.repo.name, href: `/r/${slug}/` }, { text: v.id }], { kind: v.kind, state });
       setWorkPlan(slug, v);
       if (v.kind === 'report') return renderReport(v);
@@ -1072,6 +1140,7 @@
 
       if (v.kind === 'plan' && v.plan_approval_required) out.push(planApproval(v));
 
+      if (v.kind === 'app') out.push(...appAbout(d, v.app_live, appRunButtons(d, v.app_live)));
       if (d.why) out.push(h('h2', { class: 'reading' }, 'Why'), md(d.why, 'reading'));
       if (d.subject) out.push(h('h2', { class: 'reading' }, 'Subject'), md(d.subject, 'reading'));
       if (d.method) out.push(h('h2', { class: 'reading' }, 'Method'), md(d.method, 'reading'));
@@ -1132,8 +1201,10 @@
           l.step ? h('code', {}, l.step) : null, ' ', mdi(l.text), l.commit ? h('code', {}, ' ' + l.commit) : null))));
       }
 
-      // A plan's whole-item comments are its chat, beside it; other items keep them here.
-      if (v.kind !== 'plan') out.push(h('h2', {}, 'Comments on the whole item'), comments('', true, true));
+      // A plan's whole-item comments are its chat, beside it; an app's are made
+      // in the app (p-waaxaw s5-3); other items keep them here.
+      if (v.kind === 'app') out.push(...appComments(v));
+      else if (v.kind !== 'plan') out.push(h('h2', {}, 'Comments on the whole item'), comments('', true, true));
       // The to-do sits beside the article, and wraps under it when narrow.
       const at = drawn ? anchor() : null, y = window.scrollY;
       const oldAside = main.querySelector('.todo-aside'), asideTop = oldAside ? oldAside.scrollTop : 0;
@@ -1149,7 +1220,12 @@
       }
       drawn = true;
       if (review.el.open) drawReview();
-      if (location.hash && !render.scrolled) { const t = document.getElementById(decodeURIComponent(location.hash.slice(1))); if (t) reveal(t); render.scrolled = true; }
+      if (location.hash && !render.scrolled) {
+        const want = decodeURIComponent(location.hash.slice(1));
+        const t = document.getElementById(want) || (/^c-[a-z0-9]+-[a-z0-9]+$/.test(want) ? document.querySelector(`[data-legacy="${want}"]`) : null);
+        if (t) reveal(t);
+        render.scrolled = true;
+      }
     }
 
     // A report (amos, 2026-11-29): its document fills the window, nothing
@@ -1335,7 +1411,7 @@
     // A reference (in `needs`, `context`, `related`, "waits on") as a link: a
     // step, phase or decision of this item jumps there, and Back returns to
     // where the reader was; `p-…` or `p-…/s1-2` opens that item at that place.
-    const ITEM_ID = /^[pdrnh]-[0-9a-hjkmnp-tv-z]{6}$/;
+    const ITEM_ID = /^[pdrnha]-[0-9a-hjkmnp-tv-z]{6}$/;
     function refTarget(local) {
       const d = view.data || {};
       for (const ph of d.phase || []) {
@@ -1961,7 +2037,12 @@
     function threadState(c) {
       if (c.resolved) return ['resolved', 'ok'];
       const msgs = [c].concat(c.replies || []);
-      return msgs[msgs.length - 1].by === 'agent' ? ['the agent answered', 'open'] : ['waiting for the agent', 'warn'];
+      const last = msgs[msgs.length - 1];
+      // An agent's resolve that changed nothing on purpose, and a thread an
+      // agent has claimed (p-waaxaw d-status).
+      if (last.by === 'agent' && last.proposed === 'wontfix') return ["won't fix, proposed", 'open'];
+      if (last.by === 'agent') return ['the agent answered', 'open'];
+      return c.claimed ? [`${c.claimed.by} is working on it`, 'warn'] : ['waiting for the agent', 'warn'];
     }
     async function threadWrite(method, c, body, done) {
       try { await api(method, `${base}/comment/${view.id}/${c.id}`, body); if (done) done(); etag = null; load(true); }
@@ -1998,7 +2079,7 @@
       const [label, tone] = threadState(c);
       const msgs = [{ by: 'user', text: c.text, at: c.at, files: c.files }].concat(c.replies || []);
       const log = h('div', { class: 'thread-msgs' }, msgs.map((m, i) => h('div', { class: 'msg ' + (m.by === 'agent' ? 'agent' : 'mine') + (m.done ? ' done' : '') },
-        h('div', { class: 'msg-meta' }, h('strong', {}, m.by === 'agent' ? 'agent' : 'you'), m.done ? ' · done' : '', ' · ', localTime(m.at)),
+        h('div', { class: 'msg-meta' }, h('strong', {}, m.by === 'agent' ? 'agent' : 'you'), m.proposed === 'wontfix' ? " · won't fix" : m.done ? ' · done' : '', ' · ', localTime(m.at)),
         md(m.text), filesEl(m.files), askEl(c, m, i - 1, msgs.slice(i + 1)))));
       const key = 'reply:' + c.id;
       const ta = draftBox(h('textarea', { rows: 2, placeholder: c.resolved ? 'Reply, and open it again' : 'Reply' }), key, '');
@@ -2019,13 +2100,135 @@
           : h('button', { class: 'resolve', title: 'Done with it: the thread closes', onclick: () => threadWrite('PUT', c, { resolved: true }) }, '✓ Resolve'));
       const head = h('div', { class: 'thread-head' }, badge(label, tone),
         opts.target ? opts.target(c) : (c.on && opts.showOn ? h('code', { class: 'small' }, c.on) : null),
-        h('span', { class: 'mono small muted thread-id' }, c.id));
+        h('span', { class: 'mono small muted thread-id', title: c.legacy ? `imported; it was ${c.legacy}` : null }, c.id + (c.legacy ? ` · ${c.legacy}` : '')));
       const attrs = { class: 'thread' + (c.resolved ? ' resolved' : '') + (opts.flash === c.id ? ' flash' : ''), 'data-comment': c.id, id: 'comment-' + c.id };
-      if (!c.resolved) return h('div', attrs, head, log, actions, box);
+      // An imported thread is found by the id it had before too (#c-…, p-waaxaw s1-3).
+      if (c.legacy) attrs['data-legacy'] = c.legacy;
+      const extra = opts.extra ? opts.extra(c) : null;
+      if (!c.resolved) return h('div', attrs, head, extra, log, actions, box);
       // A resolved thread is one line until it is opened.
       const first = String(c.text || '').replace(/\s+/g, ' ');
       return fold(h('details', attrs, h('summary', {}, head, h('span', { class: 'thread-gist muted' }, first.length > 90 ? first.slice(0, 87) + '…' : first),
-        h('span', { class: 'small muted' }, ` · ${msgs.length} message${msgs.length === 1 ? '' : 's'}`)), log, actions, box), 'thread:' + c.id, false);
+        h('span', { class: 'small muted' }, ` · ${msgs.length} message${msgs.length === 1 ? '' : 's'}`)), extra, log, actions, box), 'thread:' + c.id, false);
+    }
+
+    // An app item (p-waaxaw s5-3): where it runs, and its comments, each with
+    // the line its element was written at, its picture, and a way back to it.
+    function appAbout(d, live, buttons) {
+      const out = [h('div', { class: 'kvs' },
+        h('div', { class: 'kv' }, 'runs at: ', ...(d.urls || []).map((u, i) => [i ? ', ' : '', h('a', { href: u, target: '_blank', rel: 'noopener' }, u)])),
+        h('div', { class: 'kv' }, 'source paths from: ', h('code', {}, d.source_root || '.')),
+        d.plugin ? h('div', { class: 'kv' }, 'dev-server plugin: ', h('code', {}, d.plugin)) : null), appLive(live, buttons)];
+      if (d.instructions) out.push(h('h2', { class: 'reading' }, 'For whoever works its comments'), md(d.instructions, 'reading'));
+      return out;
+    }
+    // The app as this service runs it now, and who works which thread.
+    function appRunWord(live) {
+      const run = (live || {}).run || {};
+      if (run.pending) return ['restart pending', 'warn'];
+      if (run.restart) return [`restarting: ${run.restart.phase}`, 'warn'];
+      const words = { 'not started': ['not started', 'muted'], stopped: ['stopped', 'muted'], starting: ['starting', 'warn'],
+        ready: ['running', 'ok'], exited: [`exited${run.code != null ? ' (' + run.code + ')' : ''}`, 'warn'] };
+      return words[run.state] || [run.state || 'not started', 'muted'];
+    }
+    // Start app and Stop app (amos, p-waaxaw c3): this service runs the item's
+    // `run` command, as app_run does for an agent; the request carries the
+    // command shown here, so only that one runs. Stop is the user's own click,
+    // so the app is not asked first, as it is when an agent stops it.
+    function appRunButtons(d, live) {
+      const run = (live || {}).run || {};
+      const url = (what) => `${base}/app-run/${view.id}/${what}`;
+      const go = async (what, body, word) => {
+        try { await api('POST', url(what), body); toast(word); }
+        catch (e) { toast((what === 'stop' ? 'Not stopped: ' : 'Not started: ') + e.message); }
+        // It comes up (or goes down) on its own time: look every second until it has.
+        const settled = () => {
+          const st = ((view.app_live || {}).run || {}).state;
+          return what === 'stop' ? st !== 'ready' && st !== 'starting' : st !== 'starting';
+        };
+        for (let i = 0; i < 60; i++) {
+          etag = null; await load(true);
+          if (settled()) break;
+          await new Promise(r => setTimeout(r, 1000));
+        }
+      };
+      if (run.restart || run.pending) return null;
+      if (run.state === 'starting' || run.state === 'ready') {
+        return h('button', { class: 'small', 'data-app-stop': '', title: 'Stop the app this service runs',
+          onclick: () => go('stop', {}, 'Stopping the app') }, '■ Stop app');
+      }
+      if (typeof d.run !== 'string' || !d.run.trim()) {
+        return h('span', { class: 'muted small' }, ' no run command in its file, so it cannot be started here');
+      }
+      return h('button', { class: 'primary small', 'data-app-start': '', title: 'Run: ' + d.run,
+        onclick: () => go('start', { command: d.run }, 'Starting the app') }, '▶ Start app');
+    }
+    function appLive(live, buttons) {
+      if (!live) return null;
+      const run = live.run || {};
+      const [word, tone] = appRunWord(live);
+      const why = run.pending ? 'asked in the app' : run.restart ? (run.restart.reasons || []).join('; ')
+        : run.state === 'not started' ? 'by this service, since it started' : '';
+      const agents = live.agents || [];
+      return h('div', { class: 'kvs app-live', 'data-app-live': '' },
+        h('div', { class: 'kv app-run' }, 'app: ', badge(word, tone), why ? h('span', { class: 'muted' }, ' ' + why) : null,
+          buttons ? [' ', buttons] : null),
+        h('div', { class: 'kv' }, agents.length ? `agents at work (${agents.length}):` : 'agents at work: none'),
+        agents.length ? h('ul', { class: 'app-agents' }, agents.map(a => h('li', { class: 'kv' },
+          h('code', {}, a.agent), ' on ' + a.threads.join(', '),
+          a.files.length ? [' · editing ', ...a.files.map((f, i) => [i ? ', ' : '', h('code', {}, f)])] : null))) : null);
+    }
+    function openInApp(c) {
+      const url = c.anchor && c.anchor.page && c.anchor.page.url;
+      if (!/^https?:\/\//.test(url || '')) return null;
+      return url.replace(/#.*$/, '') + '#waterrise=' + encodeURIComponent(c.id);
+    }
+    function appAnchor(c) {
+      const a = c.anchor || {};
+      const bits = [];
+      const src = a.src || (a.chain || [])[0];
+      if (src) {
+        bits.push(h('div', { class: 'app-src' },
+          h('code', { class: 'app-src-line', title: 'Where the element is written' }, src),
+          a.tag ? h('span', { class: 'muted small' }, ` <${a.tag}>`) : null,
+          h('button', { class: 'link small', onclick: () => copyText(src, 'source line').then(ok => toast(ok ? src + ' copied' : 'Could not copy')) }, 'copy'),
+          a.call ? h('span', { class: 'muted small' }, ' · used at ', h('code', {}, a.call)) : null,
+          (a.components || []).length ? h('span', { class: 'muted small' }, ' · in ' + a.components.slice(0, 3).join(' › ')) : null));
+      } else if (a.selector) {
+        bits.push(h('div', { class: 'app-src' }, h('code', { class: 'small' }, a.selector), h('span', { class: 'muted small' }, ' (no source line)')));
+      }
+      if (a.picture) {
+        const url = `${base}/file/${view.id}/${encodeURIComponent(a.picture)}`;
+        const img = h('img', { src: url, alt: 'The element when the comment was made', loading: 'lazy' });
+        img.addEventListener('error', () => img.replaceWith(h('span', { class: 'muted small' }, 'picture not on this machine')));
+        bits.push(h('a', { href: url, target: '_blank', rel: 'noopener', class: 'msg-image app-picture' }, img));
+      }
+      const page = a.page || {};
+      const meta = [];
+      if (page.title || page.url) meta.push(h('span', { class: 'muted small' }, 'on ', page.title || page.url));
+      if (page.app && typeof page.app === 'object' && Object.keys(page.app).length) {
+        meta.push(h('code', { class: 'small app-context', title: "What the app said about its state" },
+          Object.entries(page.app).map(([k, x]) => `${k}: ${typeof x === 'string' ? x : JSON.stringify(x)}`).join(' · ')));
+      }
+      if (!c.resolved && c.claimed) {
+        const row = ((view.app_live || {}).agents || []).find(x => (x.threads || []).includes(c.id));
+        if (row && row.files.length) meta.push(h('span', { class: 'small app-who' }, 'editing ' + row.files.join(', ')));
+      }
+      const go = openInApp(c);
+      if (go) meta.push(h('a', { class: 'button small open-in-app', href: go, target: '_blank', rel: 'noopener',
+        title: 'Open the page it was made on; the element flashes' }, 'Open in app'));
+      if (meta.length) bits.push(h('div', { class: 'row app-meta' }, meta));
+      return bits.length ? h('div', { class: 'app-anchor' }, bits) : null;
+    }
+    function appComments(v) {
+      const list = ((v.answers || {}).comments || []);
+      const open = list.filter(c => !c.resolved), done = list.filter(c => c.resolved);
+      const out = [h('h2', {}, 'Comments in the app ', h('span', { class: 'h-meta' }, `${open.length} open of ${list.length}`))];
+      if (!list.length) out.push(h('p', { class: 'muted' }, 'None yet. In the running app, press Alt+Shift+C and click an element.'));
+      const wrap = h('div', { class: 'comments app-comments' });
+      for (const c of open.concat(done)) wrap.append(threadEl(c, { extra: appAnchor }));
+      out.push(wrap);
+      return out;
     }
 
     function comments(on, openBox, alwaysOpen) {

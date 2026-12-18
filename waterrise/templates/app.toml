@@ -1,0 +1,15 @@
+#:schema {schema}
+kind = "app"
+id = "{id}"
+title = "{title}"
+summary = "Which app this is and how it is started, in one or two sentences."
+created = {today}
+updated = {today}
+# Where it runs in development: the pages waterrise's comment client is served to.
+urls = [{urls}]
+# The folder stamped source paths are relative to, from the main checkout.
+source_root = "{root}"
+{run}instructions = '''
+What an agent working these comments should know: where the views live, the
+project's conventions, which tests to run after a change.
+'''

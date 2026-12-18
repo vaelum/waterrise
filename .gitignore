@@ -10,3 +10,7 @@ dist/
 /.windows-vm
 # Where `waterrise worktree add` puts worktrees.
 /worktrees/
+
+# the Vite plugin demo (tests/test_vite_plugin.py): npm ci there
+tests/vite-demo/node_modules/
+tests/vite-demo/waterrise-vite.mjs

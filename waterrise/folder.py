@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import answers as answers_mod
-from .types import (ANSWERS_FOLDER, ASSIGNMENTS_FILE, CONFIG_FILE, NOTES_FOLDER, PROTOCOLS_FOLDER, REPORTS_FOLDER, SCHEMA_FOLDER,
+from .types import (ANSWERS_FOLDER, ASSIGNMENTS_FILE, CONFIG_FILE, APPS_FOLDER, NOTES_FOLDER, PROTOCOLS_FOLDER, REPORTS_FOLDER, SCHEMA_FOLDER,
                     STATE_FOLDERS, Problem, load, load_config)
 from .proc import hidden
 
@@ -413,7 +413,7 @@ def _read_one(root: Path, repo: Path | None = None) -> Folder:
             continue
         if name == PROTOCOLS_FOLDER and entry.is_dir():
             continue                    # the steps' protocols; protocol.py reads them
-        if entry.is_dir() and name in (*STATE_FOLDERS, NOTES_FOLDER, REPORTS_FOLDER):
+        if entry.is_dir() and name in (*STATE_FOLDERS, NOTES_FOLDER, REPORTS_FOLDER, APPS_FOLDER):
             for p in sorted(entry.rglob("*")):
                 if not p.is_file() or p.name.startswith("."):
                     continue
@@ -422,6 +422,8 @@ def _read_one(root: Path, repo: Path | None = None) -> Folder:
                 rel = str(p)[prefix:].replace("\\", "/")
                 if p.suffix == ".toml":
                     f.items.append(_parse_item(p, root, name, rel))
+                elif name == APPS_FOLDER:
+                    f.stray.append(rel)     # an app is its sidecar alone
                 elif name == REPORTS_FOLDER:
                     # A report's document, and anything it ships beside it;
                     # check pairs them with their sidecars.

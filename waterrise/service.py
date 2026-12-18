@@ -34,6 +34,8 @@ API (JSON):
                                           through a SharedWorker (events.js), since
                                           a browser opens six connections per host
                                           and a stream per tab would use them up
+    POST   /api/r/<slug>/capture/<a-id>           token: {comment}; what the running app
+                                          shows of the comment's element (appserve.py)
     POST   /api/shutdown                          token
     POST   /api/restart                           token: the same process starts again,
                                                   reading its code anew (after an install)
@@ -60,6 +62,8 @@ API (JSON):
                                           {selector, text, tag} from report-pick.js
     POST   /api/r/<slug>/comment/<id>/<c…>        {text}: the user's reply; reopens it
     PUT    /api/r/<slug>/comment/<id>/<c…>        {resolved}: the user resolves or reopens it
+    POST   /api/r/<slug>/app-run/<a-id>/start     {command}: Start app on an app item's page
+    POST   /api/r/<slug>/app-run/<a-id>/stop      Stop app there (appserve.page_request)
     PUT    /api/r/<slug>/worktree/<id>            {name}: assign a plan to a worktree;
                                           null for none
     PUT    /api/r/<slug>/order/<folder>           {ids}: the folder's items, in the
@@ -68,6 +72,12 @@ API (JSON):
                                           another lane if that folder's rules allow
                                           it (409 and why, if not); ids is the new
                                           lane's order with it
+
+A running app's page (p-waaxaw), through its dev server and with the app's
+token; appserve.py has the routes and their rules:
+
+    /app/<slug>/<a-id>/…                  client.js, comments, replies, the
+                                          user's resolve, uploads, events
 
 Who may do what:
 
@@ -103,6 +113,7 @@ from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
 from . import answers as answers_mod
+from . import appserve, supervise
 from . import attachments as attachments_mod
 from . import central, context, dirs, layout, lock
 from . import check as check_mod
@@ -596,6 +607,10 @@ def thread_view(c: dict) -> dict:
     out = {"id": c.get("id"), "on": c.get("on") or "", "target": answers_mod.comment_target(c),
            "text": c.get("text"), "at": c.get("at"), "waits_on": answers_mod.waits_on(c),
            "resolved": c.get("resolved"), "count": len(answers_mod.messages(c))}
+    if c.get("claimed") and not c.get("resolved"):
+        out["claimed"] = c["claimed"]
+    if c.get("legacy"):
+        out["legacy"] = c["legacy"]
     if not c.get("resolved"):
         out["replies"] = c.get("replies") or []
     return out
@@ -677,11 +692,35 @@ def repo_view(entry: dict, *, deep: bool = True) -> dict:
              "plans": [i["id"] for i in items if w.name in ((i.get("worktree") or {}).get("name"),
                                                              (i.get("home") or {}).get("name"))]}
             for w in known if w.assignable]
-    if deep:
-        rep = _check_view(entry, f, key)
+    rep = _check_view(entry, f, key) if f.typed else None
+    if deep and rep is not None:
         out["errors"] = rep.errors
         out["warnings"] = rep.warnings
+    out["check"] = check_summary(f, rep)
     return out
+
+
+CHECK_SHOWN = 200
+
+
+def check_summary(f: folder_mod.Folder, rep: check_mod.Report | None) -> dict:
+    """A project's check findings for the overview (p-waaxaw s9-1): its errors
+    and warnings, errors first, each with the item it is about."""
+    if rep is None:
+        return {"errors": 0, "warnings": 0, "findings": [], "more": 0}
+    by_file = {it.rel: it.id for it in f.items if it.id}
+    rows = []
+    for x in rep.findings:
+        if x.level not in ("error", "warn"):
+            continue
+        item = by_file.get(x.file)
+        m = re.match(r"^answers/([a-z]-[0-9a-z]{6})\.json$", x.file or "")
+        if item is None and m:
+            item = m.group(1)
+        rows.append({**x.as_json(), "item": item})
+    rows.sort(key=lambda r: (r["level"] != "error", r["file"] or "", r["line"] or 0))
+    return {"errors": sum(r["level"] == "error" for r in rows), "warnings": sum(r["level"] == "warn" for r in rows),
+            "findings": rows[:CHECK_SHOWN], "more": max(0, len(rows) - CHECK_SHOWN)}
 
 
 def _needs(it: folder_mod.Item) -> list[str]:
@@ -818,15 +857,7 @@ def running_steps(entry: dict, item_id: str) -> list[str]:
         return sorted(k[2] for k in RUNS if k[:2] == (str(Path(entry["path"])), item_id))
 
 
-def shell_argv(command: str) -> list[str]:
-    """A step's `run` as the shell runs it: bash as a login shell, so the
-    user's PATH is there (the service may have started with less), else sh;
-    on Windows cmd."""
-    if os.name == "nt":
-        return ["cmd", "/d", "/s", "/c", command]
-    import shutil
-    bash = shutil.which("bash")
-    return [bash, "-lc", command] if bash else ["/bin/sh", "-c", command]
+from .supervise import shell_argv  # noqa: E402  (a step's run and an app's, alike)
 
 
 def run_views(entry: dict, it: folder_mod.Item) -> dict:
@@ -859,6 +890,10 @@ def item_view(entry: dict, item_id: str) -> dict | None:
         "problems": [x.as_json() for x in _check_view(entry, f, key).findings
                      if x.file in (it.rel, f"answers/{it.id}.json") and x.level != "info"],
     }
+    if it.kind == "app":
+        view["app_live"] = appserve.live_view(entry, it.id, ans)
+        # Who works its comments, as for a plan: the header shows it in place of Work comments.
+        view["working"] = working_mod.for_repo(entry["path"], [it.id], working_mod.read()).get(it.id)
     if it.kind == "plan":
         view["working"] = working_mod.for_repo(entry["path"], [it.id], working_mod.read()).get(it.id)
         root = Path(entry["path"])
@@ -984,9 +1019,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         for k, v in (extra or {}).items():
             self.send_header(k, v)
-        self.end_headers()
-        if body and self.command != "HEAD":
-            self.wfile.write(body)
+        try:
+            self.end_headers()
+            if body and self.command != "HEAD":
+                self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            # It went away while it waited: a long-poll whose dev server restarted.
+            self.close_connection = True
 
     def _json(self, status: int, obj: object, extra: dict | None = None) -> None:
         self._send(status, json.dumps(obj, ensure_ascii=False, default=str).encode(), extra=extra)
@@ -1031,7 +1070,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _is_upload(self) -> bool:
         parts = self._route()
-        return self.command == "POST" and len(parts) == 5 and parts[:2] == ["api", "r"] and parts[3] == "upload"
+        return self.command == "POST" and (len(parts) == 5 and parts[:2] == ["api", "r"] and parts[3] == "upload"
+                                           or len(parts) == 4 and parts[0] == "app" and parts[3] == "upload")
 
     def _upload(self, entry: dict, item_id: str) -> None:
         """One file for a message the user is writing: kept in the state folder,
@@ -1083,6 +1123,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self._host_ok():
             return self._error(403, "wrong Host")
         parts = self._route()
+        if parts and parts[0] == "app":
+            return appserve.handle(self, "GET", parts)
         if not parts or parts[0] == "r" and (len(parts) == 2 or len(parts) >= 3 and parts[2] in ("i", "m")):
             return self._send(200, self.shell, "text/html; charset=utf-8",
                               {"Content-Security-Policy": CSP})
@@ -1115,6 +1157,8 @@ class Handler(BaseHTTPRequestHandler):
         if api == ["health"]:
             return self._json(200, {"service": SERVICE, "api": API, "version": self.version,
                                     "instance": self.instance, "pid": os.getpid(), "port": self.port})
+        if len(api) == 5 and api[0] == "r" and api[2] == "app":
+            return appserve.control_request(self, "GET", api[1], api[3], api[4])
         if api == ["repos"]:
             return self._json(200, {"repos": [repo_view(r, deep=False) for r in self.registry.repos]})
         if api == ["events"]:
@@ -1125,6 +1169,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error(404, "no such repository")
             if len(api) == 2:
                 return self._json(200, repo_view(entry))
+            if api[2:] == ["findings"]:
+                if not Path(entry["planning"]).is_dir():
+                    return self._json(200, {"errors": 0, "warnings": 0, "findings": [], "missing": True})
+                key = _view_key(entry)
+                f = _folder_view(entry, key)
+                return self._json(200, check_summary(f, _check_view(entry, f, key) if f.typed else None))
             if len(api) == 5 and api[2] == "file":
                 return self._attachment(api[3], api[4])
             if len(api) == 4 and api[2] == "item":
@@ -1154,6 +1204,9 @@ class Handler(BaseHTTPRequestHandler):
                 if on:
                     tag = tag[:-1] + "-" + on["state"] + '"'
                 # Nor does a step's ▶ Run starting or ending.
+                # Nor does an app this service runs starting, restarting or stopping.
+                if it.kind == "app":
+                    tag = tag[:-1] + "-app-" + appserve.live_signature(entry, it.id) + '"'
                 runs = running_steps(entry, it.id)
                 if runs:
                     tag = tag[:-1] + "-run-" + "-".join(runs) + '"'
@@ -1348,9 +1401,13 @@ class Handler(BaseHTTPRequestHandler):
             return None
         if not self._host_ok():
             return self._error(403, "wrong Host")
+        parts = self._route()
+        if parts and parts[0] == "app":
+            # A running app's page, through its dev server, with the app's
+            # token: its own rules (appserve.py, p-waaxaw d-transport).
+            return appserve.handle(self, method, parts)
         if not self._write_ok():
             return None
-        parts = self._route()
         if len(parts) < 2 or parts[0] != "api":
             return self._error(404, "not found")
         api = parts[1:]
@@ -1379,6 +1436,12 @@ class Handler(BaseHTTPRequestHandler):
             except selfupdate.Busy:
                 return self._error(409, "an update is running already")
             return self._json(202, record)
+        if len(api) == 5 and api[0] == "r" and api[2] == "app":
+            # Agents run the app (p-waaxaw s6-5): the service's token.
+            return appserve.control_request(self, method, api[1], api[3], api[4])
+        if len(api) == 4 and api[0] == "r" and api[2] == "capture" and method == "POST":
+            # An agent's look at a running app (p-waaxaw s2-3): waits for its client.
+            return appserve.capture_request(self, api[1], api[3])
         if api == ["repos"] and method == "POST":
             if not self._authorized():
                 return self._error(403, "the control API needs the token")
@@ -1565,6 +1628,9 @@ class Handler(BaseHTTPRequestHandler):
 
         if what == "run" and local and method in ("POST", "DELETE"):
             return self._run_step(entry, f, it, local, method, body)
+
+        if what == "app-run" and method == "POST" and local in ("start", "stop"):
+            return appserve.page_request(self, entry, it, local, body)
 
         if what == "worktree" and method == "PUT" and local is None:
             name = body.get("name")
@@ -1801,23 +1867,8 @@ def _start_run(entry: dict, f: folder_mod.Folder, it: folder_mod.Item, step: dic
 
 
 def _anchor(raw: object, kind: str) -> tuple[dict | None, str]:
-    """The element of a report a comment is on, as the picker in the report's
-    frame described it: a CSS selector, the start of its text, its tag. Only a
-    report has elements; the frame is the report's, so every part is checked
-    and cut to size here."""
-    if kind != "report":
-        return None, "only a comment on a report is on an element"
-    if not isinstance(raw, dict):
-        return None, "anchor must be {selector, text, tag}"
-    out = {}
-    for key, most in (("selector", 600), ("text", 200), ("tag", 24)):
-        val = raw.get(key, "")
-        if not isinstance(val, str):
-            return None, f"anchor.{key} must be text"
-        out[key] = " ".join(val.split())[:most]
-    if not out["selector"]:
-        return None, "anchor.selector is empty"
-    return out, ""
+    """The element a comment is on, as a picker described it (answers.anchor)."""
+    return answers_mod.anchor(raw, kind)
 
 
 # --------------------------------------------------------------------------- #
@@ -1922,9 +1973,13 @@ def main(argv: list[str]) -> None:
     for name in ("SIGTERM", "SIGBREAK"):
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), stop)
+    left = supervise.reap()
+    if left:
+        sys.stderr.write(f"{answers_mod.now()} stopped apps a service before left running: {', '.join(left)}\n")
     try:
         server.serve_forever()
     finally:
+        supervise.stop_all()
         server.server_close()
         try:
             current = json.loads((state / "service.json").read_text(encoding="utf-8"))

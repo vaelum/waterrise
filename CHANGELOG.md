@@ -7,6 +7,54 @@ accepts an installed waterrise that is at least the pin, as long as the pin is
 not older than `OLDEST_PIN` (the oldest one it still serves; a release that
 breaks its callers raises it). Keep these sections accurate before tagging.
 
+## [2026.12.2]
+
+### Added
+
+- **Comments on a running app.** A new kind of item, the app (`a-…`, in
+  `apps/`; `waterrise app add NAME --url URL`). In the app in development,
+  Alt+Shift+C (or ✎ Comment on its pill) picks an element and makes a thread
+  on the item, carrying where the element was written in the source, its
+  components, styles, page and a picture. Pins, a panel with reply, resolve
+  and Show, drafts that survive a reload, and questions with options work in
+  the app as on the planning page; a resolved thread leaves the panel until
+  **N resolved · show**. `waterrise app init <a-id> --vite` vendors a Vite
+  plugin (on with `WATERRISE_COMMENTS=1`, never in a build; `check` says when
+  it is behind), and the docs give the rule for any other dev server and a
+  front proxy. `waterrise app import` brings in yeet's UI comments.
+- **The service runs the app.** With `run` (and `ready`, `build`) in the
+  item, agents start, watch, restart and stop it through the MCP tools
+  `app_run`, `app_watch`, `app_restart`, `app_stop` and `app_logs`, and you
+  with **▶ Start app** and **■ Stop app** on the item's page. A restart is
+  asked in the app with a countdown (`restart_countdown`, `restart_snooze`),
+  builds first and keeps the old app on a failed build, and requests that
+  come together are one restart. `app_look` shows an agent a comment's
+  element in the open app.
+- **An agent per thread.** `/waterrise-work-comments <a-id>` makes the agent
+  a coordinator: it runs the app, starts an agent per waiting thread (at most
+  `max_agents`), passes on what you write later, and runs the item's `check`
+  once per batch. `waterrise claim` takes a thread and `waterrise lease` the
+  files its change touches, so no two agents edit one file at once; a reply
+  or a resolve releases them. `app_send` carries messages between them, and
+  the MCP prompt `work_app_thread` is one thread agent's. The pins, the panel
+  and the item's page say which agent works what. `--serial` keeps one agent.
+  In VS Code, **▶ Work comments** on the item's page starts it.
+- **`waterrise resolve --wontfix`**: nothing was changed on purpose, the note
+  says why.
+- **A project's check findings and Fix.** The project's page lists what
+  `waterrise check` finds, folded, each finding linking to its item, and the
+  overview counts them per project. In VS Code, **Fix** opens Claude Code with
+  `/waterrise-fix-check <project>` (the `fix_check` prompt): it writes the
+  fixes as a draft plan, waits for your approval, then makes them and puts
+  what only you can do on your to-do.
+
+### Changed
+
+- **A plan's title is at most 30 characters.** `check` warns on a longer one
+  and `check --strict` fails on it; say the rest in `summary`.
+- The project's page shows the check findings in place of its one-line
+  "planning check" notice.
+
 ## [2026.12.1]
 
 ### Changed — rename these where you named them

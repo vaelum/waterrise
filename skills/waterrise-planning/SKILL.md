@@ -83,6 +83,8 @@ and is the same thing; below, `waterrise` stands for either.
 | `gate ID [STEP]` | exit 0 only on the user's current approval |
 | `resolve ID COMMENT --note TEXT` | mark the user's comment handled |
 | `reply ID COMMENT TEXT` | answer a comment or a chat message, without marking it handled |
+| `claim ID COMMENT` / `lease ID COMMENT FILE…` | an app thread's agent takes its thread, then the files it will change; a reply or resolve releases them |
+| `app add\|init\|token\|import` | app items: comments on a running web app (`a-…`) |
 | `assign ID NAME\|--none` | a plan's worktree, or none |
 | `worktree add\|list\|remove` | the project's worktrees, in its worktree folder |
 | `note ID STEP TEXT` | a dated note in the step's protocol |

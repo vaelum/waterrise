@@ -7,6 +7,7 @@ so "is this approval current?" has one answer everywhere.
 from __future__ import annotations
 
 import difflib
+import json
 import re
 from dataclasses import dataclass, field
 
@@ -313,7 +314,19 @@ class Summary:
                 "for_agent": [dict(zip(("what", "local", "text"), x)) for x in self.for_agent],
                 "next": self.next_step.get("id") if self.next_step else None,
                 "open": self.open_steps,
-                "paused": paused(self.answers)}
+                "paused": paused(self.answers),
+                **({"app": app_brief(it)} if it.kind == "app" else {})}
+
+
+def app_brief(it: Item) -> dict:
+    """What an agent working an app's comments needs of the item (p-waaxaw
+    s5-1): where it runs, where the stamped paths start, its instructions."""
+    d = it.data
+    return {"urls": [u for u in d.get("urls") or [] if isinstance(u, str)],
+            "source_root": d.get("source_root", ".") if isinstance(d.get("source_root", "."), str) else ".",
+            "instructions": (d.get("instructions") or "").strip() if isinstance(d.get("instructions"), str) else "",
+            **{k: d[k] for k in ("run", "check", "max_agents") if k in d},
+            **({"restart_hints": d["restart_hints"].strip()} if isinstance(d.get("restart_hints"), str) else {})}
 
 
 def paused(ans: dict) -> dict | None:
@@ -343,6 +356,30 @@ def _report_file(item: Item) -> str:
         path, why = check_mod.linked_source(item)
         return f" [linked file: {path}]" if path is not None else f" [linked file refused: {why}]"
     return f" [file: {check_mod.report_document(item)}]"
+
+
+def app_comment_extra(item_id: str, c: dict, ans: dict | None = None) -> str:
+    """What an agent needs beside an app comment's text: who has claimed it,
+    the page it was made on and what the app's context said, and where its
+    picture is on this machine."""
+    out = ""
+    held = c.get("claimed")
+    if isinstance(held, dict) and held.get("by"):
+        out += f" [claimed by {held['by']}]"
+    files = answers_mod.leases_of(ans or {}, str(c.get("id", "")))
+    if files:
+        out += " [leases: " + ", ".join(files) + "]"
+    a = c.get("anchor") if isinstance(c.get("anchor"), dict) else {}
+    page = a.get("page") if isinstance(a.get("page"), dict) else {}
+    if page.get("url"):
+        out += f" [page: {page['url']}]"
+    if "app" in page:
+        out += " [app: " + json.dumps(page["app"], ensure_ascii=False, sort_keys=True)[:400] + "]"
+    if a.get("picture"):
+        where = attachments_mod.path(item_id, a["picture"])
+        out += (f" [picture: {where}]" if where is not None and where.is_file()
+                else f" [picture: {a['picture']}, missing on this machine]")
+    return out
 
 
 def summarize(item: Item, ans: dict, *, plan_approval_required: bool = True,
@@ -421,6 +458,11 @@ def summarize(item: Item, ans: dict, *, plan_approval_required: bool = True,
         if len(msgs) > 1:
             text += f" (now: {msgs[-1].get('text', '')}{attachments_mod.line(item.id, msgs[-1])})"
         on = answers_mod.comment_target(c)
+        if item.kind == "app":
+            # The source line first (p-waaxaw): it is what the agent changes.
+            s.for_agent.append(("app-comment", f"{item.id} {c.get('id', '')}",
+                                (f"{on}: " if on else "") + text + app_comment_extra(item.id, c, ans)))
+            continue
         s.for_agent.append(("comment", str(c.get("id", "")), (f"on {on}: " if on else "") + text + _report_file(item)))
 
     if item.kind == "review":

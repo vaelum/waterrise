@@ -270,7 +270,7 @@ def test_initialize_lists_tools_and_prompts():
         {"jsonrpc": "2.0", "id": 3, "method": "prompts/list"})
     assert init["result"]["protocolVersion"] == "2025-06-18"
     assert init["result"]["serverInfo"]["name"] == "waterrise"
-    assert {t["name"] for t in tools["result"]["tools"]} == {"plan_status", "wait_for_plan"}
+    assert {t["name"] for t in tools["result"]["tools"]} == {"plan_status", "wait_for_plan", "app_look", "app_run", "app_watch", "app_stop", "app_restart", "app_logs", "app_send"}
     assert prompts["result"]["prompts"][0]["name"] == "work_plan"
 
 
@@ -354,7 +354,7 @@ def test_plan_status_runs_waterrise_for_a_project_with_no_butler(tmp_path, monke
     assert st["id"] == "p-abc123" and st["folder"] == "draft"
 
 
-def test_the_server_answers_plan_status_with_no_butler_on_the_path(tmp_path):
+def test_the_server_answers_plan_status_with_no_butler_on_the_path(tmp_path, dead_port):
     proj = tmp_path / "proj"
     (proj / "planning" / "draft").mkdir(parents=True)
     (proj / "planning" / "planning.toml").write_text("format = 1\n", encoding="utf-8")
@@ -363,9 +363,10 @@ def test_the_server_answers_plan_status_with_no_butler_on_the_path(tmp_path):
         'created = 2026-10-18\nupdated = 2026-10-18\nwhy = "w"\n', encoding="utf-8")
     subprocess.run(["git", "init", "-q", str(proj)], check=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("WATERRISE", "PYTHON"))}
-    # No service to start: `serve` fails, and the reply carries no page.
+    # No service to start: `serve` fails, and the reply carries no page. Not
+    # port 1: on Windows a service starts there, and outlives the test.
     env |= {"XDG_STATE_HOME": str(tmp_path / "state"), "WATERRISE": str(REPO),
-            "WATERRISE_PORT": "1"}
+            "WATERRISE_PORT": str(dead_port)}
     msgs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
             {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
             {"jsonrpc": "2.0", "id": 3, "method": "tools/call",

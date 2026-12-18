@@ -22,6 +22,7 @@ once you have approved that step in the page and it has not changed since.
 | [Working with an agent](04-working-with-an-agent.md) | You let an agent plan and work through waterrise. |
 | [Commands](05-commands.md) | You want the whole command list. |
 | [VS Code](06-vscode.md) | You want the pages one click from your editor, and the service's update and restart there. |
+| [Comments on a running app](07-apps.md) | You want to comment on the elements of your web app while it runs. |
 
 `waterrise guide` prints the full rulebook, written for agents: how to write
 each kind of item, the four ways of working, approvals, and the reference

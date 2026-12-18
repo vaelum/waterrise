@@ -51,6 +51,11 @@ to install from the Extensions view (… → Install from VSIX).
   typed in; press Enter there to start. Without the Claude Code extension the
   prompt is copied to paste where you work. While an agent works the plan, the
   header shows that instead, and nothing offers to start it again.
+- **Work comments**, in the same place on an app item's page:
+  `/waterrise-work-comments <a-id>`, the coordinator of an agent per thread.
+- **Fix**, under a project's check findings on its page:
+  `/waterrise-fix-check <project>`, which plans the fixes for you to approve
+  and then makes them.
 - **Copy** on a code block and a right click on an id copy through the
   extension: the tab's frame has no clipboard of its own.
 - **Open This Folder's Project**: the status bar's button, and a command. One

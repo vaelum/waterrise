@@ -21,6 +21,15 @@ answer in time shows as unknown. Below the list, the page names the project's
 worktree folder and where it is set. On the index, a project shows how many
 worktrees it has.
 
+When `waterrise check` finds errors or warnings, the page shows them above
+the lanes, folded: **planning check: 1 error · 2 warnings**. Open it for each
+finding, its file and line, and a link to its item. On the overview, a
+project's card shows only the count, which links here. In VS Code, **Fix**
+under the findings opens Claude Code with `/waterrise-fix-check <project>`:
+the agent plans the fixes as a draft plan, you approve it in its page, and it
+fixes what it can and puts what only you can do on your to-do. While it
+works, the plan and its agent stand in place of the button.
+
 ## An item's page
 
 A plan's page has a picker for its worktree, "anywhere" being none. It writes

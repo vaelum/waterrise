@@ -91,7 +91,7 @@ function html(origin, src, title, state) {
   const frame = `${origin.scheme}://${origin.authority}`;
   const nonce = require('crypto').randomBytes(16).toString('base64');
   // The relay: a message from the page's own frame, of a known shape, goes on
-  // to the extension (start-plan, open, open-file, at, copy, copy-code) or to VS Code's keybindings (key); nothing
+  // to the extension (start-plan, work-comments, fix-check, open, open-file, at, copy, copy-code) or to VS Code's keybindings (key); nothing
   // else does.
   return `<!doctype html>
 <html><head><meta charset="utf-8">
@@ -111,6 +111,8 @@ iframe{border:0;width:100%;height:100%;display:block}</style>
     const d = e.data;
     if (e.source !== frame.contentWindow || e.origin !== ${JSON.stringify(frame)} || !d) return;
     if (d.wr === 'start-plan' && typeof d.slug === 'string' && typeof d.id === 'string') api.postMessage({ wr: 'start-plan', slug: d.slug, id: d.id });
+    if (d.wr === 'work-comments' && typeof d.slug === 'string' && typeof d.id === 'string') api.postMessage({ wr: 'work-comments', slug: d.slug, id: d.id });
+    if (d.wr === 'fix-check' && typeof d.slug === 'string' && d.slug.length <= 100) api.postMessage({ wr: 'fix-check', slug: d.slug });
     if (d.wr === 'open' && page(d.path)) api.postMessage({ wr: 'open', path: d.path, anchor: typeof d.anchor === 'string' ? d.anchor.slice(0, 200) : '' });
     if (d.wr === 'at' && page(d.path) && typeof d.title === 'string') {
       const title = d.title.slice(0, 200);
