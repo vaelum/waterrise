@@ -434,6 +434,7 @@
     setTitle('waterrise');
     // The project the waiting list shows ('' for all). Remembered per browser.
     let only = '';
+    let asking = false;    // the stop's question is open, across redraws
     try { only = localStorage.getItem('planning-waiting-only') || ''; } catch (e) { /* private window */ }
     async function load() {
       let data;
@@ -450,6 +451,7 @@
         n ? h('p', { class: 'muted' }, `${n === 1 ? 'One repository is' : n + ' repositories are'} registered. `,
               'Pick an item to answer its decisions and approve its gated steps; nothing leaves this machine.')
           : h('p', { class: 'muted' }, 'No repository is registered. Run ', h('code', {}, 'waterrise serve'), ' in one.'));
+      if (n) intro.append(stopWork(data));
       const side = h('nav', { 'aria-label': 'Waiting on you' });
       if (rows.length) {
         const projects = repos.filter(r => (r.waiting || []).length);
@@ -482,6 +484,55 @@
       for (const r of repos) grid.append(h('div', { class: 'card repo-card' }, repoLine(r)));
       if (n) out.push(h('section', { class: 'repos' }, h('h2', {}, 'Repositories'), grid));
       main.replaceChildren(...out);
+    }
+    // "Stop work and push current state" (amos, 2026-12-24; waterrise/stops.py):
+    // asks every agent working a plan on this machine to save, push and end its
+    // turn, and shows what each has said since. Asked for twice, in the page: a
+    // browser's confirm() does not open in VS Code's webview.
+    function stopWork(data) {
+      const agents = data.agents || [], stops = data.stops || [];
+      const sessions = list => new Set(list.map(a => a.session)).size;
+      const left = agents.filter(a => !a.asked);
+      const n = sessions(left);
+      const count = k => `${k} agent${k === 1 ? '' : 's'}`;
+      const link = x => {
+        const it = ((data.repos || []).find(r => r.slug === x.slug)?.items || []).find(i => i.id === x.id);
+        const name = [h('span', { class: 'muted' }, x.project + ' · '), it ? mdi(it.title) : x.id];
+        return x.slug ? h('a', { class: 'quiet', href: `/r/${x.slug}/i/${x.id}` }, name) : h('span', {}, name);
+      };
+      const box = h('div', { class: 'stop-work' });
+      if (!n) asking = false;
+      if (asking) {
+        box.append(h('div', { class: 'stop-ask', role: 'group', 'aria-label': 'Stop work' },
+          h('p', {}, `Stop ${count(n)} on this machine? Each one saves where it is in its plan, commits, pushes and ends its turn.`),
+          h('ul', {}, left.map(a => h('li', {}, link(a)))),
+          h('div', { class: 'row' },
+            h('button', { class: 'disapprove on', id: 'stop-yes', onclick: async (e) => {
+              e.target.disabled = true; asking = false;
+              try { const r = await api('POST', '/api/stop', {}); toast(r.asked ? 'Asked; each says here when it has saved' : 'No agent is working a plan'); } catch (err) { toast(err.message); }
+              load();
+            } }, 'Stop and push'),
+            h('button', { onclick: () => { asking = false; load(); } }, 'Cancel'))));
+      } else {
+        box.append(h('button', { id: 'stop-work', disabled: !n,
+          title: n ? `Asks ${count(n)} to save, push and stop, to be resumed later`
+            : agents.length ? 'Every agent has been asked' : 'No agent is working a plan on this machine',
+          onclick: () => { asking = true; load(); } }, '■ Stop work and push current state'),
+          h('span', { class: 'muted small' }, n ? `${count(n)} working` : agents.length ? '' : 'no agent is working'));
+      }
+      if (stops.length) {
+        const STATE_OF = { asked: ['asked', 'open', 'hears it when the command it is running ends'], told: ['saving', 'warn', 'it is saving and pushing'],
+                           saved: ['saved', 'ok', ''], ended: ['session ended', 'gate', 'before it said it had saved: look at its checkout'] };
+        const safe = stops.every(s => s.state === 'saved');
+        box.append(h('div', { class: 'stop-list', 'aria-live': 'polite' },
+          h('div', { class: 'stop-head' }, h('span', { class: 'label' }, safe ? 'Stopped, all saved' : 'Stopping'),
+            h('button', { class: 'link', title: safe ? 'Clear this list' : 'Clear this list; an agent that has not heard yet carries on',
+              onclick: async () => { try { await api('DELETE', '/api/stop'); } catch (err) { toast(err.message); } load(); } }, 'Clear')),
+          h('ul', {}, stops.map(s => { const [t, cls, why] = STATE_OF[s.state]; return h('li', { 'data-stop': s.id }, badge(t, cls), ' ', link(s),
+            s.note || why ? h('div', { class: 'muted small' }, s.note || why) : null); })),
+          safe ? h('p', { class: 'muted small' }, 'To resume one, start its plan again: ', h('code', {}, '/waterrise-work-plan <id>'), '.') : null));
+      }
+      return box;
     }
     // What a waiting item asks for, counted: "2 decisions", "1 gate".
     function waitTags(list) {
@@ -1467,7 +1518,7 @@
       const open = s.open || [];
       const later = open.filter(x => x.by === 'user' && !x.ready && !x.ticked);
       const panel = h('section', { class: 'todo card', id: 'todo' });
-      if (v.kind === 'plan' && v.folder !== 'done') panel.append(pauseRow(v));
+      if (v.kind === 'plan' && v.folder !== 'done') panel.append(pauseRow(v), executionRow(v));
       panel.append(h('h2', {}, now.length ? `For you now (${now.length})` : 'Nothing waits on you right now'));
       if (now.length) {
         panel.append(h('ul', { class: 'todo-list' }, now.map(x => h('li', {},
@@ -1574,6 +1625,11 @@
 
     function pauseRow(v) {
       const p = v.summary.paused;
+      const s = v.stopped;
+      if (s && s.state === 'saved' && !p) {
+        return h('div', { class: 'pause-row stopped' }, h('div', {}, badge('stopped', 'warn'), ' ',
+          h('span', { class: 'small' }, `${new Date(s.saved * 1000).toLocaleString()}: ${s.note} Start the plan again to resume it.`)));
+      }
       if (p) {
         return h('div', { class: 'pause-row paused' },
           h('div', {}, badge('paused', 'warn'), ' ',
@@ -1583,6 +1639,29 @@
       return h('div', { class: 'pause-row' },
         h('span', { class: 'muted small' }, 'The agent working this plan carries on until you pause it.'),
         pauseButton(v));
+    }
+
+    // How the plan is worked (amos, 2026-12-24; state.execution): more agents at
+    // once, and where its tests run. The agent reads both before every step.
+    function executionRow(v) {
+      const e = v.summary.execution || {};
+      const set = async (change) => {
+        try { await api('PUT', `${base}/execution/${v.id}`, change); } catch (err) { toast(err.message); }
+        load(true);
+      };
+      const vm = e.run_on === 'spawn-vm';
+      const place = (value, text, title) => h('button', { type: 'button', 'data-run-on': value, title, 'aria-pressed': String((e.run_on || 'local') === value),
+        onclick: () => { if ((e.run_on || 'local') !== value) set({ run_on: value }); } }, text);
+      return h('div', { class: 'execution', id: 'execution' },
+        h('label', { class: 'exec-parallel' },
+          h('input', { type: 'checkbox', id: 'exec-parallel', checked: e.parallel === true, onchange: ev => set({ parallel: ev.target.checked }) }),
+          h('span', {}, 'More agents in parallel',
+            h('span', { class: 'muted small' }, 'The agent hands independent work to agents in the background.'))),
+        h('div', { class: 'exec-place', role: 'group', 'aria-label': 'Where builds and tests run' },
+          h('span', {}, 'Builds and tests run on',
+            h('span', { class: 'muted small' }, vm ? 'Only the agents and their edits stay on this machine.' : 'Everything runs on this machine.')),
+          h('span', { class: 'exec-switch' }, place('local', 'This machine', 'Build and test here'),
+            place('spawn-vm', 'Spawn VM', 'Rent a VM with spawn-vm for every build and test; only the agents and their edits stay here'))));
     }
 
     function planApproval(v) {

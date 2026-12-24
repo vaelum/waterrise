@@ -7,6 +7,21 @@ accepts an installed waterrise that is at least the pin, as long as the pin is
 not older than `OLDEST_PIN` (the oldest one it still serves; a release that
 breaks its callers raises it). Keep these sections accurate before tagging.
 
+## [2026.12.3]
+
+### Added
+
+- **More agents in parallel**, a switch on a plan's page: the agent looks before
+  each step for all independent work and hands it to agents in the background.
+- **Builds and tests run on: This machine or Spawn VM**, beside it. With Spawn VM
+  only the agents, their edits and git stay on this machine; every build and test
+  runs on a VM rented with `spawn-vm`. `status --json` has both as `execution`.
+- **■ Stop work and push current state**, on the overview: every agent working a plan
+  on this machine is told, by the hook or by the tool it waits in, to write
+  down where it is, commit, push and end its turn. The overview shows who has
+  saved; starting a plan again resumes it. Agents answer with the new
+  `waterrise stopped ID --note TEXT`.
+
 ## [2026.12.2]
 
 ### Added

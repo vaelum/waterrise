@@ -3,7 +3,7 @@
 // user gesture) and reads the clipboard back. Prints one JSON line:
 // {blocks: [{text, copied}], header: "..."}. Used by tests/test_copy_button.py.
 //
-//   node copy.mjs CHROME URL [pick | attach FILE | run]
+//   node copy.mjs CHROME URL [pick | attach FILE | run | execution | stop]
 //
 // With `pick`, it first clicks the second option of the first open question
 // in a thread and its Send choice, and reports what the page then shows
@@ -11,9 +11,12 @@
 // With `attach FILE`, it attaches FILE through the chat's Attach picker, sends
 // the message, and reports the images then shown in the thread (`images`).
 // With `run`, it clicks the first ▶ Run, then Run it, and reports the run's
-// state line once one shows (`ran`).
+// state line once one shows (`ran`). With `execution`, it turns on a plan's
+// parallel agents and Spawn VM, and reports the switches (`execution`). With
+// `stop`, it clicks the overview's Stop work button and its question's yes (`stop`).
+// WATERRISE_SHOT=DIR keeps a picture of the page after `execution` and `stop`.
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -52,6 +55,35 @@ async function main() {
     for (const type of ['mousePressed', 'mouseReleased'])
       await s('Input.dispatchMouseEvent', { type, x: box.x, y: box.y, button: 'left', clickCount: 1 });
   };
+  const until = async (expr) => { let v; for (let t = 0; t < 60 && !(v = await ev(expr)); t++) await sleep(100); return v; };
+  const shot = async (name) => {
+    if (!process.env.WATERRISE_SHOT) return;
+    const { data } = await s('Page.captureScreenshot', { format: 'png' });
+    writeFileSync(join(process.env.WATERRISE_SHOT, name + '.png'), Buffer.from(data, 'base64'));
+  };
+  let execution = null, stop = null;
+  if (action === 'execution') {
+    await click('#exec-parallel');
+    await until(`document.querySelector('#exec-parallel').checked`);
+    await sleep(400);
+    await click('[data-run-on="spawn-vm"]');
+    await until(`document.querySelector('[data-run-on="spawn-vm"]').getAttribute('aria-pressed') === 'true'`);
+    await sleep(400);
+    execution = await ev(`({ parallel: document.querySelector('#exec-parallel').checked,
+      run_on: document.querySelector('[data-run-on][aria-pressed="true"]').dataset.runOn })`);
+    await shot('execution');
+  }
+  if (action === 'stop') {
+    if (await ev(`document.querySelector('#stop-work').disabled`)) { stop = { disabled: true }; await shot('stop-off'); }
+    else {
+      await click('#stop-work');
+      const asked = await until(`document.querySelector('.stop-ask')?.textContent`);
+      await shot('stop-ask');
+      await click('#stop-yes');
+      stop = { asked, list: await until(`document.querySelector('.stop-list')?.textContent`) };
+      await shot('stop-list');
+    }
+  }
   let asked = null;
   if (action === 'pick') {
     await click('.ask .ask-option', 1);
@@ -95,7 +127,7 @@ async function main() {
   const header = await ev(`(() => { const w = document.getElementById('work-state'), b = document.getElementById('start-plan');
     return (w && !w.hidden ? 'state:' + w.textContent : '') + (b && !b.hidden ? ' button:' + b.textContent : ''); })()`);
   const lines = await ev(`document.querySelectorAll('.working-line').length`);
-  console.log(JSON.stringify({ blocks, header: header.trim(), workingLines: lines, asked, images, ran }));
+  console.log(JSON.stringify({ execution, stop, blocks, header: header.trim(), workingLines: lines, asked, images, ran }));
   ws.close();
 }
 

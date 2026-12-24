@@ -19,6 +19,9 @@ It has to cost nothing in every other case:
   * they changed: one `waterrise status` (a tenth of a second), and the agent
     is told only what it has not been told, by a tool or by this hook.
 
+It also carries the overview's "Stop work and push current state" (stops.py) to
+the agents it is for, and to each of their subagents, once each.
+
 It never fails the tool call: anything wrong, and it says nothing.
 """
 
@@ -30,7 +33,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import lock, working
+from . import lock, stops, working
 
 KEEP_SESSIONS = 2 * 24 * 60 * 60  # seconds a session's file is kept after its last use
 
@@ -104,16 +107,40 @@ def _save(path: Path, data: dict) -> None:
             pass
 
 
+def _stop(asked: list[dict], path: Path, agent: str) -> str | None:
+    """The stop, told once to the session's agent (unless a tool told it) and
+    once to each subagent of it, which Claude Code names in `agent_id`."""
+    seen = _load(path)
+    new = [e for e in asked if f"stop|{e['at']}|{e['repo']}|{e['id']}|{agent}" not in seen
+           and (agent or not e.get("told"))]
+    if not new:
+        return None
+    for e in new:
+        seen[f"stop|{e['at']}|{e['repo']}|{e['id']}|{agent}"] = {}
+    try:
+        _save(path, seen)
+    except OSError:
+        pass
+    if not agent:
+        stops.told(new)
+    return stops.text(new)
+
+
 def news(event: dict, *, status=None, stamp=None) -> str | None:
     """What to tell the agent of `event`'s session, or None. `status` and
     `stamp` are the waterrise MCP server's (tests give their own)."""
     from . import mcp
     status = status or mcp.status
     stamp = stamp or mcp.stamp
-    beats = _mine(working.read(), str(event.get("cwd") or ""))
+    cwd = str(event.get("cwd") or "")
+    path = _state_file(str(event.get("session_id") or ""))
+    asked = _mine(stops.pending(), cwd)
+    if asked:
+        # Nothing else is told meanwhile: the agent is to finish, not to start.
+        return _stop(asked, path, str(event.get("agent_id") or ""))
+    beats = _mine(working.read(), cwd)
     if not beats:
         return None
-    path = _state_file(str(event.get("session_id") or ""))
     seen = _load(path)
     told: list[str] = []
     changed = False

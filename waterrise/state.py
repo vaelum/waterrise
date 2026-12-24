@@ -315,6 +315,7 @@ class Summary:
                 "next": self.next_step.get("id") if self.next_step else None,
                 "open": self.open_steps,
                 "paused": paused(self.answers),
+                **({"execution": execution(self.answers)} if it.kind == "plan" else {}),
                 **({"app": app_brief(it)} if it.kind == "app" else {})}
 
 
@@ -334,6 +335,45 @@ def paused(ans: dict) -> dict | None:
     (p-pw7ft8 s6-1). The agent finishes the step it is on, then waits."""
     p = ans.get("paused")
     return p if isinstance(p, dict) and p.get("at") else None
+
+
+RUN_ON = ("local", "spawn-vm")
+
+
+def execution(ans: dict) -> dict:
+    """How the user wants the plan worked, set in its page (amos, 2026-12-24):
+    `parallel`, with more agents at once in the background; `run_on`, where
+    builds and tests run: `local`, or `spawn-vm` for a rented VM, which keeps
+    their load off this machine. The agents and the edits are here either way."""
+    e = ans.get("execution")
+    e = e if isinstance(e, dict) else {}
+    return {"parallel": e.get("parallel") is True,
+            "run_on": e["run_on"] if e.get("run_on") in RUN_ON else RUN_ON[0]}
+
+
+def execution_lines(e: dict | None) -> list[str]:
+    """The settings that are not the default, as the agent reads them in
+    `status` and `plan_status`."""
+    e = e or {}
+    out = []
+    if e.get("parallel"):
+        out.append("parallel agents: on. The user wants more agents at work at once. Before each step, look for all "
+                   "work that is independent now (other ready steps without a gate, and parts of one step: "
+                   "research, separate files, tests, a review) and hand each piece to a subagent in the "
+                   "background, started together, while you go on with your own. Only work that touches the "
+                   "same files, gated steps and the plan file itself stay in order")
+    if e.get("run_on") == "spawn-vm":
+        out.append("builds and tests: on a spawn VM. The user wants no build or test load on this machine. You, your "
+                   "subagents, the edits and git stay here; everything heavy runs on a VM rented with `spawn-vm`, as "
+                   "the spawn-vm skill says: installing dependencies, compiling, bundling, image builds, type checks "
+                   "and linters over the project, every test, dev servers. One VM for the plan, of the largest type "
+                   "the build needs; get your current edits there before each run (a pushed branch and `spawn-vm "
+                   "checkout`, or a copy over SSH; never push for this to a branch whose push deploys), run it with "
+                   "`waterrise run <id> <step> -- spawn-vm ssh <vm> -- ...`, fetch only the results a step needs "
+                   "with `spawn-vm get`, renew by hand, delete it when the work is done. If no VM can be had, or a "
+                   "build or test cannot run there (it needs a credential, this machine's hardware or more than the "
+                   "VM has), do not run it here instead: set the step `blocked` with the reason and ask in the plan")
+    return out
 
 
 def plan_approval_due(item: Item, ans: dict, required: bool) -> bool:

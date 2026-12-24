@@ -5,6 +5,10 @@ registers the repository you are in, and prints the page's address. There is
 one service per user for every repository, on `127.0.0.1:8765`
 (`WATERRISE_PORT` changes it). It answers only on your own machine.
 
+The overview lists the repositories and what waits on you. Its **■ Stop work and
+push current state** asks every agent on this machine to save, push and stop
+([Stopping all of them](04-working-with-an-agent.md#stopping-all-of-them)).
+
 ## A repository's page
 
 Each folder is a lane, and each item a card. Drag the cards into the order
@@ -76,6 +80,8 @@ Beside a plan, under your to-do list:
 
 - **Pause and Continue.** Paused, the agent working the plan finishes the step
   it is on and then waits until you press Continue.
+- **More agents in parallel** and **Builds and tests run on**: how the plan is worked
+  ([Working with an agent](04-working-with-an-agent.md#while-it-works)).
 - **Progress.** Each phase with how many of its steps are done and a bar, its
   steps with their state, the one being worked on marked; each links to its
   step. At phone width the panel sits above the plan, with Progress folded.

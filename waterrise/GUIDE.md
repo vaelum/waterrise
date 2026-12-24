@@ -218,6 +218,36 @@ MCP tools say PAUSED: finish the step you are on (commit it and record it done),
 start nothing new, and wait until the plan is continued. Answers, approvals and
 comments still arrive while it is paused.
 
+**How the plan is worked.** Two switches in a plan's side panel, read again
+before every step (`status` and `plan_status` name them when they are on):
+
+- **More agents in parallel.** Hand every independent piece of work, ready steps
+  without a gate and parts of one step alike, to subagents in the background,
+  and go on with your own meanwhile. What touches the same files, gated steps and the
+  plan file stay in order, and only you write the plan file.
+- **Builds and tests run on: Spawn VM.** The user wants no build or test load on this
+  machine. You, your subagents, the edits and git stay here. Everything heavy runs on a VM
+  rented with `spawn-vm` (the `spawn-vm` skill has its rules): installing dependencies,
+  compiling, image builds, type checks and linters over the project, every test, dev servers.
+  - Before each run, get your current edits there: a pushed branch and `spawn-vm checkout`,
+    or a copy over SSH. Never push for this to a branch whose push deploys.
+  - Keep the protocol: `waterrise run <id> <step> -- spawn-vm ssh <vm> -- COMMAND`.
+  - Fetch only the results a step needs (`spawn-vm get`), renew the lease by hand, and
+    delete the VM when the work is done.
+  - If no VM can be had, or a build or test cannot run there (a credential, this machine's
+    hardware, more memory than the VM has), never run it here instead: set the step
+    `blocked` with the reason and ask in the plan.
+
+**Stop work.** "Stop work and push current state" on the overview asks every agent
+working a plan on the machine to end its turn with nothing lost. You hear STOP
+WORK from a tool or between two tool calls, with what to do: stop your subagents,
+leave the step `active`, write in the `[[log]]` what is done, what is not and
+what is next, commit (`wip:` if unfinished), push (to `wip/<plan id>` where a push to the
+branch is the main one's or deploys), then `waterrise stopped <id> --note TEXT`
+and end your turn. It approves no gate. A step you find `active` when you start on a
+plan was begun by an earlier session: its protocol and the newest log entry
+say where to go on.
+
 **Comments are threads.** Each comment is a thread: the user's message, then
 replies from both of you. It is yours while the last word in it is the user's
 (`status` lists it, with the newest message as "now: …"). Answer in it with
@@ -436,6 +466,7 @@ and all its worktrees read them there.
 | `waterrise worktree remove NAME` | `git worktree remove`; refused if dirty, holding an open plan, or the only home of an unmerged one |
 | `waterrise note ID STEP TEXT` | a dated note in the step's protocol (TEXT from stdin if none) |
 | `waterrise run ID STEP -- COMMAND ...` | run a command, its output into the step's protocol and the terminal |
+| `waterrise stopped ID --note TEXT` | the agent's answer to **Stop work and push current state**: its work is saved and pushed, and where it stands |
 | `waterrise convert FILE` | a skeleton from a Markdown plan or an old HTML form |
 | `waterrise serve [--open]` | start or join the local service, register this repository, print the URL |
 | `waterrise open FILE [--title T] [--about ID] [--project SLUG\|PATH] [--open]` | the linked report on an HTML file in the project's main checkout: found, or made with a fresh id; prints its URL |

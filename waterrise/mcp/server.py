@@ -291,6 +291,7 @@ A thread the user resolved: tell its agent to stop, and start the next waiting o
 one and tell its agent you did. A rebuild asked for: `app_restart` with `build`.
    - the app exited: `app_logs`; give the error to the agent whose files are in it, then `app_run`.
    - restarts and messages between others: nothing to do.
+   - STOP WORK: the user is stopping every agent on this machine. Do what it says, in its order, and end your turn.
    - when no agent is busy and files changed since the last check: run the app's `check` command in the main \
 checkout, if it has one. On a failure send the output to the agents whose files are in it (or start one for it).
    - NOTHING YET: call `app_watch` again, at once. Do not end your turn because the user is quiet; waiting \
@@ -339,6 +340,8 @@ into a new step.
    - NEW COMMENT: go back to 2.
    - NOTHING YET: call it again, at once, without writing anything. Do not end your turn because the \
 user is quiet; waiting is the job.
+   - STOP WORK: the user is stopping every agent on this machine. Do what it says, in its order, and end \
+your turn.
    - ERROR: look at it, fix what is yours to fix, and wait again.
 5. Stop only when the user tells you to stop, in a comment (the chat beside a plan) or here: answer \
 that comment, resolve it, and say here what you changed, with commits.
@@ -386,6 +389,9 @@ entry as soon as it is finished and before you start the next, a ticked user ste
 page at any time. If it says PAUSED, finish the step you are on (commit it and record it \
 done), start nothing new, tell the user once that you have stopped, and call \
 `wait_for_plan` until it says CONTINUED.
+   `plan_status` also names how the user wants the plan worked, when they set it in the page: `parallel agents: on` makes several agents (below) the way you work, not an option, for parts of one step too; `builds and tests: on a spawn VM` means every build and every test runs on a rented VM (load the `spawn-vm` skill) and none on this machine, where only you, your subagents, the edits and git stay. Tell each subagent the same.
+   A step that is `active` when you start was begun by an earlier session: read its protocol and the newest `[[log]]` entry first, and go on from what they say.
+   If a tool, or a note between two tool calls, says STOP WORK, the user is stopping every agent on this machine: do what it says, in its order, and end your turn. It is the one case besides 6 in which you do.
    Several agents: when two or more agent steps are ready, have no gate and touch different \
 files, you may hand each to a subagent and work them at once. Set each `active` first. Tell \
 each subagent the plan id and its step's title, `details` and `done_when`, the repository, \

@@ -106,10 +106,13 @@ def _alive(pid: str) -> bool:
     return False
 
 
-def read(now: float | None = None) -> list[dict]:
-    """Every plan an agent is on now: {repo, id, state, at}. Files of
-    processes that ended are removed on the way."""
+def read(now: float | None = None, working_for: float = WORKING_FOR) -> list[dict]:
+    """Every plan an agent is on now: {repo, id, state, at, pid, parent, shown}.
+    Files of processes that ended are removed on the way. `working_for`: how old
+    a `working` heartbeat may be (a stop reaches further back, stops.py)."""
+    from . import stops
     now = time.time() if now is None else now
+    stopped = [e for e in stops.read() if e.get("saved")]
     out: list[dict] = []
     try:
         files = sorted(folder().glob("*.json"))
@@ -133,10 +136,13 @@ def read(now: float | None = None) -> list[dict]:
             if not isinstance(p, dict) or p.get("state") not in STATES or not isinstance(p.get("id"), str):
                 continue
             age = now - float(p.get("at") or 0)
-            if age < (WORKING_FOR if p["state"] == "working" else WAITING_FOR):
-                out.append({"repo": str(p.get("repo") or ""), "id": p["id"], "state": p["state"], "at": p["at"],
-                            "parent": parent if isinstance(parent, int) else None,
-                            "shown": [x for x in p.get("shown") or [] if isinstance(x, str)]})
+            if age < (working_for if p["state"] == "working" else WAITING_FOR):
+                beat = {"repo": str(p.get("repo") or ""), "id": p["id"], "state": p["state"], "at": p["at"],
+                        "pid": int(pid) if pid.isdigit() else 0,
+                        "parent": parent if isinstance(parent, int) else None,
+                        "shown": [x for x in p.get("shown") or [] if isinstance(x, str)]}
+                if not stops.over(beat, stopped):     # it said it stopped: not worked any more
+                    out.append(beat)
     return out
 
 

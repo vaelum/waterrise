@@ -33,8 +33,8 @@ from . import convert as convert_mod
 from . import folder as folder_mod
 from . import install as install_mod
 from . import worktrees as worktrees_mod
-from .state import (DONE_STEP, app_comment_extra, decision_local, decision_state, paused, plan_approval, step_approval,
-                    summarize)
+from .state import (DONE_STEP, app_comment_extra, decision_local, decision_state, execution, execution_lines, paused,
+                    plan_approval, step_approval, summarize)
 from .types import (APPS_FOLDER, CONFIG_FILE, FORMAT, ID_RE, KINDS, LOCAL_RE, NOTES_FOLDER, REPORTS_FOLDER, SCHEMA_FOLDER, STATE_FOLDERS,
                     json_schema, jsonable, new_id)
 from .proc import hidden
@@ -457,6 +457,8 @@ def _status_lines(f: folder_mod.Folder, it: folder_mod.Item, root: Path) -> list
     if p:
         lines.append(f"  paused in the page since {p['at']}: finish the step you are on, then wait "
                      "until it is continued")
+    if it.kind == "plan" and it.folder != "done":
+        lines += [f"  {line}" for line in execution_lines(execution(ans))]
     for what, local, text in s.for_user:
         lines.append(f"  for {f.user}:  {what} {local}  {text}".rstrip())
     for what, local, text in s.for_agent + _report_comments(f, it):
@@ -1016,6 +1018,23 @@ def cmd_note(ctx: Ctx, args) -> int:
     if ctx.would(f"note in {ctx.disp(protocol.path_for(f.root, it.id, args.step))}"):
         return 0
     protocol.Protocol(f.root, it.id, args.step).note(text)
+    return 0
+
+
+def cmd_stopped(ctx: Ctx, args) -> int:
+    """The agent's answer to the overview's "Stop work and push current state"."""
+    from . import hook, stops
+    it = _item(_typed(ctx), args.id)
+    note = args.note.strip()
+    if not note:
+        raise WaterriseError("say where the work stands: --note TEXT")
+    if not any(stops.same(e, ctx.root, it.id) for e in stops.pending()):
+        raise WaterriseError(f"nobody asked the agent on {it.id} to stop",
+                             hint="it answers \"Stop work and push current state\" on the overview")
+    if ctx.would(f"say that the work on {it.id} is saved"):
+        return 0
+    stops.stopped(ctx.root, it.id, note, hook._ancestors(os.getpid()))
+    ui.ok(f"{it.id} stopped", "the page says its state is saved")
     return 0
 
 
@@ -1717,6 +1736,9 @@ def nodes() -> list[Node]:
              args=[arg("id"), arg("step"),
                    arg("text", nargs="*", help="the note; none or - reads it from stdin")],
              func=cmd_note),
+        Node("stopped", "say that a plan's work is saved and pushed, after the user's \"Stop work and push current state\"",
+             args=[arg("id"), arg("--note", required=True, help="the branch, the commit, and what is next")],
+             func=cmd_stopped),
         Node("run", "run a command for an agent step, its output into the step's protocol and the terminal",
              args=[arg("id"), arg("step"),
                    arg("command", nargs=argparse.REMAINDER, help="-- COMMAND [ARG ...]")],

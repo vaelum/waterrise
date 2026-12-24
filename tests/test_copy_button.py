@@ -115,3 +115,22 @@ def test_run_on_a_user_step_runs_it(server, repo):
     assert got["ran"] and got["ran"].startswith("Protocol")
     text = protocol.path_for(repo / "planning", "p-4k7x2m", "s1-3").read_text(encoding="utf-8")
     assert f"hello from {repo.name}" in text
+
+
+def test_the_switches_and_the_stop_work_by_click(server, repo):
+    got = browse(server, "/r/demo/i/p-4k7x2m", "execution")
+    assert got["execution"] == {"parallel": True, "run_on": "spawn-vm"}
+    _, item, _ = req(server, "GET", "/api/r/demo/item/p-4k7x2m")
+    assert item["summary"]["execution"] == {"parallel": True, "run_on": "spawn-vm"}
+    # The overview's button: off without an agent, a question first with one.
+    from waterrise import stops
+    assert browse(server, "/", "stop")["stop"] == {"disabled": True}
+    working.touch(repo, "p-4k7x2m", "working")
+    try:
+        got = browse(server, "/", "stop")["stop"]
+        assert "Stop 1 agent on this machine?" in got["asked"] and got["list"].startswith("Stopping")
+        assert [e["id"] for e in stops.pending()] == ["p-4k7x2m"]
+        assert run(repo, "stopped", "p-4k7x2m", "--note", "pushed") == 0
+        assert browse(server, "/", "stop")["stop"] == {"disabled": True}
+    finally:
+        working.clear(repo, "p-4k7x2m")

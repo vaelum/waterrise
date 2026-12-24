@@ -453,6 +453,29 @@ dialog.review::backdrop { background: rgb(0 0 0 / 0.55); }
   padding: 0 0 12px; margin: 0 0 12px; border-bottom: 1px solid var(--border); }
 .pause-row button { flex: none; }
 
+/* How the plan is worked: parallel agents, where builds and tests run (app.js executionRow). */
+.execution { display: grid; gap: 10px; padding: 0 0 12px; margin: 0 0 12px; border-bottom: 1px solid var(--border);
+  font: 14px/1.4 var(--font-ui); }
+.execution .small { display: block; }
+.exec-parallel { display: flex; gap: 9px; align-items: flex-start; cursor: pointer; }
+.exec-parallel input { margin: 3px 0 0; accent-color: var(--accent); flex: none; }
+.exec-place { display: flex; align-items: center; justify-content: space-between; gap: 8px 14px; flex-wrap: wrap; }
+.exec-switch { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.exec-switch button { border: 0; border-radius: 0; padding: 7px 11px; font-size: 13px; color: var(--muted); }
+.exec-switch button[aria-pressed="true"] { background: var(--accent-soft); color: var(--fg); font-weight: 600; }
+.exec-switch button:focus-visible { outline-offset: -2px; }
+
+/* Stop work and push current state, on the overview (app.js stopWork). */
+.stop-work { margin-top: 24px; max-width: 38rem; font: 14px/1.5 var(--font-ui); }
+.stop-work > button { margin-right: 12px; }
+.stop-work button:disabled { opacity: .5; cursor: default; border-color: var(--border); filter: none; }
+.stop-work ul { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; max-height: 14rem; overflow-y: auto; }
+.stop-ask, .stop-list { border: 1px solid var(--border); border-radius: 10px; background: var(--surface); padding: 14px 16px; }
+.stop-ask p, .stop-list p { margin: 0; }
+.stop-list { margin-top: 14px; }
+.stop-list p { margin-top: 10px; }
+.stop-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+
 /* Progress beside the plan (p-pw7ft8 s7-1). */
 .prog { margin-top: 14px; border-top: 1px solid var(--border); padding-top: 4px; }
 .prog > summary { cursor: pointer; list-style: none; }

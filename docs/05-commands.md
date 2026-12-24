@@ -27,6 +27,7 @@
 | `waterrise worktree remove NAME` | `git worktree remove`; refused if dirty, holding an open plan, or the only home of an unmerged one |
 | `waterrise note ID STEP TEXT` | a dated note in the step's protocol |
 | `waterrise run ID STEP -- COMMAND ...` | run a command, its output into the step's protocol and the terminal |
+| `waterrise stopped ID --note TEXT` | the agent's answer to **Stop work and push current state**: its work is saved and pushed, and where it stands |
 | `waterrise convert FILE` | a typed skeleton from a Markdown plan |
 | `waterrise serve [--open]` | start or join the local service, register this repository, print the address |
 | `waterrise open FILE [--title T] [--about ID] [--project SLUG\|PATH] [--open]` | a linked report on an HTML file in the project's main checkout (found, or made with a fresh id), and its address; a file in no project, or in a linked worktree, is refused |

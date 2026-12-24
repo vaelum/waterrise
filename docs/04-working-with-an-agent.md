@@ -88,6 +88,16 @@ A plan's page is where you steer the agent working it with `/waterrise-work-plan
 - **Pause and Continue**, at the top of the side panel. Paused, the agent
   finishes the step it is on, commits and records it, starts nothing new, and
   waits until you press Continue.
+- **More agents in parallel**, below it. The agent then looks before each step
+  for everything independent and hands it to agents in the background, instead
+  of only being allowed to.
+- **Builds and tests run on: This machine or Spawn VM.** With Spawn VM only the
+  agents, their edits and git stay on this machine. Every build and every test,
+  with the dependencies they install, runs on a VM the agent rents with
+  the `spawn-vm` tool, which it needs installed and with a key for the project.
+  If it gets no VM, or something cannot run there, it asks you in the plan and
+  does not run it here instead. A change of either switch counts from the
+  agent's next step.
 - **The chat**, at the bottom of the side panel. A message is a comment on the
   whole plan, so the agent gets it at once; it answers under your message
   (`waterrise reply`), makes the change, and marks it done with what changed. A
@@ -102,6 +112,25 @@ A plan's page is where you steer the agent working it with `/waterrise-work-plan
 - **Progress, the timeline and the protocols**: the side panel shows each
   phase and step as it goes, the plan's timeline its log and every note newest
   first, and the step being worked on has its protocol open and following.
+
+## Stopping all of them
+
+**■ Stop work and push current state**, on the overview, asks every agent that
+works a plan on this machine to stop so that you can resume later. Each one stops
+its subagents, writes in its plan's log where it is, commits (as `wip:` if
+unfinished), pushes, gives up its spawn VM, and ends its turn. On a repository's main branch, or
+one whose push deploys, it pushes to `wip/<plan id>` instead.
+
+The list under the button says how far each is: **asked** (it hears at the end
+of the command it is running), **saving**, **saved** with its note, or **session
+ended**, if it closed before it had saved. When all are saved, it is safe to
+leave. Nothing is killed: an agent in a long command hears of it when that ends.
+
+It reaches the agents started with waterrise's prompts (`/waterrise-work-plan`,
+`/waterrise-work-comments`), whose sessions run the waterrise MCP server; one that is working, not
+waiting, hears at once only with the hook above installed, and
+otherwise before its next step. To resume, start the plan again with
+`/waterrise-work-plan <id>`, or tell the same session to go on.
 
 ## Several agents
 

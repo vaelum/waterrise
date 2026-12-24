@@ -89,6 +89,7 @@ and is the same thing; below, `waterrise` stands for either.
 | `worktree add\|list\|remove` | the project's worktrees, in its worktree folder |
 | `note ID STEP TEXT` | a dated note in the step's protocol |
 | `run ID STEP -- COMMAND ...` | a command, its output into the step's protocol |
+| `stopped ID --note TEXT` | your answer to STOP WORK, once all is committed and pushed |
 | `convert FILE` | a typed skeleton from a Markdown plan or an old HTML form |
 | `serve` | start or join the one local service, register this repository, print the URL |
 | `open FILE` | a linked report on an HTML file in the project (found or made), and its URL |

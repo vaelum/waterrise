@@ -35,11 +35,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import client
-from .. import working
+from .. import stops, working
 from ..context import locate
 from ..folder import worktree_homes
 from ..install import command
 from ..proc import hidden
+from ..state import execution_lines
 
 # How often a wait asks `planning status`. One status is a fraction of a second
 # of Python; the user clicking is minutes apart.
@@ -369,6 +370,7 @@ def fingerprint(st: dict) -> tuple:
         tuple(sorted((x["what"], x.get("local") or "", x.get("text", "")) for x in st.get("for_user", []))),
         tuple(sorted((s.get("id"), s.get("approval"), s.get("ticked")) for s in st.get("open", []))),
         st.get("folder"),
+        tuple(sorted((st.get("execution") or {}).items())),
         bool(st.get("paused")),
     )
 
@@ -425,6 +427,7 @@ def describe(plan: Plan, st: dict, a: Assessment, url: str | None, head: str) ->
         lines.append(f"page: {url}")
     lines += worktree_lines(plan, st.get("worktree"), st.get("home"))
     lines += app_lines(st.get("app"))
+    lines += execution_lines(st.get("execution"))
     lines.append("")
     lines += a.lines() or ["Nothing open on either side."]
     return "\n".join(lines)
@@ -467,8 +470,33 @@ def stamp(plan: Plan, st: dict) -> tuple:
     return tuple(out)
 
 
+def _stop(plan: Plan) -> str | None:
+    """What to say instead of anything else while the user has asked every
+    agent to stop and this one has not said it did (waterrise/stops.py)."""
+    try:
+        asked = stops.asked_of(plan.repo, plan.id)
+        if asked is None:
+            return None
+        stops.told([asked])
+        return stops.text([asked])
+    except OSError:
+        return None
+
+
+def _resumed(plan: Plan) -> None:
+    """A stopped plan is worked again. Never fails the tool that says so."""
+    try:
+        stops.resumed(plan.repo, plan.id)
+    except OSError:
+        pass
+
+
 def tool_status(spec: str, cwd: Path | None, only: str | None = None) -> str:
     plan = resolve(spec, cwd)
+    stop = _stop(plan)
+    if stop:
+        return stop
+    _resumed(plan)
     st = status(plan)
     a = assess_comments(st) if only == "comments" else assess(st)
     head = {"work": "WORK: there is something for you to do now.",
@@ -502,6 +530,10 @@ def tool_wait(spec: str, cwd: Path | None, minutes: float | None,
     plan = resolve(spec, cwd)
     minutes = DEFAULT_WAIT_MINUTES if minutes is None else max(0.0, min(float(minutes), MAX_WAIT_MINUTES))
     poll = POLL_SECONDS if poll is None else poll
+    stop = _stop(plan)
+    if stop:
+        return stop
+    _resumed(plan)
     if only == "comments":
         return _wait_comments(plan, minutes, poll, cancelled, progress, clock, sleep)
     st = status(plan)
@@ -523,6 +555,9 @@ def tool_wait(spec: str, cwd: Path | None, minutes: float | None,
         if cancelled():
             return "CANCELLED: the wait was cancelled by the client."
         sleep(min(quick or poll, max(0.0, deadline - clock())))
+        stop = _stop(plan)
+        if stop:
+            return stop
         now = stamp(plan, st)
         if now == seen and clock() - asked < poll and clock() < deadline:
             continue
@@ -723,6 +758,9 @@ def tool_app_watch(spec: str, minutes: float | None = None, since: int | None = 
     start = time.monotonic()
     first = seen["seq"] is None
     while True:
+        stop = _stop(plan)
+        if stop:
+            return stop
         wait = max(0.0, min(25.0, total - (time.monotonic() - start)))
         q = f"since={seen['seq'] or 0}&threads={seen['threads']}&wait={0 if first else wait:g}"
         status, out = client.call(port, "GET", f"/api/r/{slug}/app/{plan.id}/watch?{q}", auth=True, timeout=wait + 30)
@@ -772,6 +810,9 @@ def _wait_comments(plan: Plan, minutes: float, poll: float, cancelled, progress,
         if cancelled():
             return "CANCELLED: the wait was cancelled by the client."
         sleep(min(quick or poll, max(0.0, deadline - clock())))
+        stop = _stop(plan)
+        if stop:
+            return stop
         now = stamp(plan, st)
         if now == seen and clock() - asked < poll and clock() < deadline:
             continue

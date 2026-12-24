@@ -119,10 +119,12 @@ from . import central, context, dirs, layout, lock
 from . import check as check_mod
 from . import folder as folder_mod
 from .client import API, HEADER, SERVICE
-from .state import compare_plans, compare_steps, decision_local, plan_approval, satisfied, step_approval, summarize
+from .state import (RUN_ON, compare_plans, compare_steps, decision_local, execution, plan_approval, satisfied,
+                    step_approval, summarize)
 from . import protocol as protocol_mod
 from . import selfupdate
 from . import worktrees as worktrees_mod
+from . import stops as stops_mod
 from . import working as working_mod
 from .errors import WaterriseError
 from .types import (ID_RE, LOCAL_RE, PROTOCOLS_FOLDER, REPORTS_FOLDER, STATE_FOLDERS, jsonable, plan_hash,
@@ -552,7 +554,10 @@ class _Watch:
         reg = _etag(self.registry.path)
         # A plan an agent starts or stops working, or waits on: every page
         # looks again (rare: not on every heartbeat, see working.signature).
+        # The same for a stop asked of them, told and done (stops.py).
         on = working_mod.signature(working_mod.read())
+        stops = stops_mod.signature()
+        on = f"{on}|{stops}" if stops else on
         if on:
             sigs = {k: (a + "|" + on, b + "|" + on) for k, (a, b) in sigs.items()}
         sigs[""] = (reg + on, reg + on)
@@ -698,6 +703,22 @@ def repo_view(entry: dict, *, deep: bool = True) -> dict:
         out["warnings"] = rep.warnings
     out["check"] = check_summary(f, rep)
     return out
+
+
+def stop_view(repos: list[dict]) -> dict:
+    """For the overview's "Stop work and push current state": the agents it
+    would reach now, and what came of the last one, each with its project's slug."""
+    known = {working_mod._key(r["path"]): r for r in repos}
+
+    def named(x: dict) -> dict:
+        r = known.get(working_mod._key(x["repo"])) or {}
+        return {"slug": r.get("slug"), "project": r.get("name") or Path(x["repo"]).name, "id": x["id"]}
+    beats = working_mod.read(working_for=stops_mod.REACH)
+    open_ = stops_mod.pending()
+    return {"agents": [{**named(b), "state": b["state"], "session": b["pid"],
+                        "asked": any(e["pid"] == b["pid"] and stops_mod.same(e, b["repo"], b["id"]) for e in open_)}
+                       for b in beats],
+            "stops": [{**named(e), **{k: e[k] for k in ("state", "at", "saved", "note")}} for e in stops_mod.view()]}
 
 
 CHECK_SHOWN = 200
@@ -896,6 +917,7 @@ def item_view(entry: dict, item_id: str) -> dict | None:
         view["working"] = working_mod.for_repo(entry["path"], [it.id], working_mod.read()).get(it.id)
     if it.kind == "plan":
         view["working"] = working_mod.for_repo(entry["path"], [it.id], working_mod.read()).get(it.id)
+        view["stopped"] = next((e for e in stops_mod.view() if stops_mod.same(e, entry["path"], it.id)), None)
         root = Path(entry["path"])
         known = worktrees_mod.read(root)
         view["worktree"] = worktrees_mod.where(root, f.assignment(item_id), known)
@@ -1160,7 +1182,8 @@ class Handler(BaseHTTPRequestHandler):
         if len(api) == 5 and api[0] == "r" and api[2] == "app":
             return appserve.control_request(self, "GET", api[1], api[3], api[4])
         if api == ["repos"]:
-            return self._json(200, {"repos": [repo_view(r, deep=False) for r in self.registry.repos]})
+            return self._json(200, {"repos": [repo_view(r, deep=False) for r in self.registry.repos],
+                                    **stop_view(self.registry.repos)})
         if api == ["events"]:
             return self._events()
         if len(api) >= 2 and api[0] == "r":
@@ -1425,6 +1448,12 @@ class Handler(BaseHTTPRequestHandler):
             self._json(202, {"restarting": True, "instance": self.instance})
             restart_soon(self.server)
             return None
+        if api == ["stop"] and method in ("POST", "DELETE"):
+            # The overview's button (stops.py): the user's click, as an answer is.
+            if method == "DELETE":
+                stops_mod.clear()
+                return self._json(200, {"cleared": True})
+            return self._json(200, {"asked": len(stops_mod.request())})
         if api == ["update"] and method == "POST":
             if not self._authorized():
                 return self._error(403, "the control API needs the token")
@@ -1736,6 +1765,22 @@ class Handler(BaseHTTPRequestHandler):
                     d.pop("paused", None)
             answers_mod.update(path, it.id, change)
             return self._json(200, {"paused": want})
+
+        if what == "execution" and method == "PUT" and local is None:
+            # How the plan is worked (state.execution): either switch alone, or both.
+            if it.kind != "plan":
+                return self._error(400, "only a plan is executed")
+            want = {k: body[k] for k in ("parallel", "run_on") if k in body}
+            if not want:
+                return self._error(400, "nothing to set: parallel or run_on")
+            if not isinstance(want.get("parallel", False), bool):
+                return self._error(400, "parallel must be true or false")
+            if want.get("run_on", RUN_ON[0]) not in RUN_ON:
+                return self._error(400, f"run_on must be one of {', '.join(RUN_ON)}")
+
+            def change(d: dict) -> None:
+                d["execution"] = {**execution(d), **want, "at": answers_mod.now(), "by": "page"}
+            return self._json(200, execution(answers_mod.update(path, it.id, change)))
 
         if what == "comment" and local is not None:
             # The user's side of a thread (amos, 2026-11-29): a reply, which
